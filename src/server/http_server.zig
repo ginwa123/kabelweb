@@ -11,6 +11,7 @@ pub const security = @import("security.zig");
 pub const compression = @import("compression.zig");
 const compression_mod = compression;
 pub const CompressionConfig = compression.Config;
+pub const rate_limit = @import("rate_limit.zig");
 pub const sse_manager = @import("sse_manager.zig");
 pub const ws_manager = @import("websocket_manager.zig");
 pub const ws_frames = @import("websocket_frames.zig");

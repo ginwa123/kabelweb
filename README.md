@@ -127,7 +127,8 @@ src/
     http_parser.zig   # HttpRequest/Response/Context/Session
     event_loop.zig    # poll reactor
     worker_pool.zig   # bounded thread pool
-    security.zig      # CSRF HMAC, rate-limit, CORS, origin/body gates
+    security.zig      # CSRF HMAC, rate-limit primitive, CORS, origin/body gates
+    rate_limit.zig    # fixed-window Limiter + Limits + 429 problem refusal
     sse_manager.zig / websocket_*.zig / stream.zig / connection_reader.zig
     template.zig / read_html.zig / cron_*.zig / example_group.zig
     http2/            # h2c + TLS (OpenSSL) + HPACK
@@ -611,6 +612,31 @@ try gs.router.getWithOpts("/api/data", h, .{
 });
 // CSRF HMAC, rate-limit, origin gate — see security.zig + example_group.zig
 ```
+
+Rate limiting (`rate_limit.zig`) is a fixed-window limiter you wire into a
+handler or middleware. It is bounded (4096 keys, expired windows pruned,
+fail-closed when full), takes the clock as an argument, and renders a generic
+RFC 9457 `429` with `Retry-After`. `throttle` accepts a refusal function so an
+app can render its own problem document:
+
+```zig
+const rate_limit = @import("kabelweb").server.rate_limit;
+
+var limits = rate_limit.Limits.init(allocator, io);
+defer limits.deinit();
+
+fn login(ctx: HttpContext, req: HttpRequest, res: HttpResponse) !HttpResponse {
+    var buf: [rate_limit.window_max_bytes + 8]u8 = undefined;
+    const key = rate_limit.attemptKey(&buf, "login:", identifier);
+    if (rate_limit.throttle(&limits.login, req, res, ctx.allocator, key, now, rate_limit.refuse)) |answer|
+        return answer;
+    return authenticate(...);
+}
+```
+
+`security.rateLimitCheck` remains as the older, unwired primitive; the module
+above is the one to use for per-route budgets. `peerKey(buffer, fd)` derives a
+client-address key from the request fd on POSIX and returns `""` elsewhere.
 
 Custom 404 (`not_found_handler`) — the response for any request no route claims,
 an unknown path or a method no route serves:

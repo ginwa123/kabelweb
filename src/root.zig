@@ -33,6 +33,8 @@ pub const Session = server.Session;
 /// Response compression (gzip): `Config`, `Workspace`, `Pool`, `negotiate`.
 pub const compression = server.compression;
 pub const Context = server.Context;
+pub const RateLimiter = server.rate_limit.Limiter;
+pub const RateLimits = server.rate_limit.Limits;
 pub const ContextStore = server.ContextStore;
 pub const SseManager = server.SseManager;
 pub const WsManager = server.WsManager;
@@ -82,6 +84,7 @@ test {
     // Response compression (gzip over std.compress.flate).
     _ = @import("server/compression.zig");
     _ = @import("server/compression_wire.zig");
+    _ = @import("server/rate_limit.zig");
     _ = @import("server/stream.zig");
     _ = @import("server/read_html.zig");
     _ = @import("server/template.zig");
