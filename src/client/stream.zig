@@ -667,9 +667,31 @@ fn headerCallback(buf: [*]const u8, size: u64, nmemb: u64, userdata: *anyopaque)
     return size * nmemb;
 }
 
+/// `curl_xferinfo_callback`, called on the worker thread from inside `easy_perform` — the same
+/// thread and the same `state` pointer as `writeCallback`, so no cross-thread access to the handle.
+/// Returning 1 aborts the transfer with `CURLE_ABORTED_BY_CALLBACK`; alloc-free, lock-free, and it
+/// fires about once a second at idle, so it cannot spin.
+fn progressCallback(
+    userdata: *anyopaque,
+    dltotal: curl.C.curl_off_t,
+    dlnow: curl.C.curl_off_t,
+    ultotal: curl.C.curl_off_t,
+    ulnow: curl.C.curl_off_t,
+) callconv(.c) c_int {
+    _ = dltotal;
+    _ = dlnow;
+    _ = ultotal;
+    _ = ulnow;
+    const state: *SharedState = @ptrCast(@alignCast(userdata));
+    return if (state.cancelled.load(.acquire)) 1 else 0;
+}
+
 fn streamWorker(state: *SharedState) void {
     const rc: c_uint = curl.easy_perform(state.handle);
-    if (rc != curl.C.CURLE_OK and state.worker_error == null) {
+    // An abort that THIS stream asked for is not a failure: the consumer is already awake with
+    // `error.Cancelled`, and reporting it as a timeout would make a caller retry a stopped stream.
+    const aborted_by_us = rc == curl.C.CURLE_ABORTED_BY_CALLBACK and state.cancelled.load(.acquire);
+    if (rc != curl.C.CURLE_OK and !aborted_by_us and state.worker_error == null) {
         // Log libcurl's human-readable error message (filled into
         // state.errbuf by libcurl via CURLOPT_ERRORBUFFER) so callers
         // can see WHY the request failed — e.g. "HTTP error returned"
@@ -940,31 +962,14 @@ pub fn openStream(
     _ = curl.easy_setopt_raw(handle, curl.OPT.HEADERFUNCTION, @as(curl.HeaderCallback, @ptrCast(&headerCallback)));
     _ = curl.easy_setopt_raw(handle, curl.OPT.HEADERDATA, @as(*anyopaque, @ptrCast(state)));
 
-    // Progress callback DISABLED (NOPROGRESS=1). The previous wiring
-    // (XFERINFOFUNCTION reading &state.cancelled via userdata pointer)
-    // caused intermittent segfaults at atomic-load addresses inside
-    // libcurl — the XFERINFO callback fires from inside easy_perform
-    // on the worker thread, and the pointer math through userdata
-    // + @ptrCast landed on freed memory in some teardown paths.
-    //
-    // Cancellation flows through `state.cancelled` being checked inside
-    // writeCallback (which already touches state.* and is guarded by the
-    // same lifetime), plus a hard timeout via CURLOPT_TIMEOUT_MS /
-    // CURLOPT_CONNECTTIMEOUT_MS (already set above from Options).
-    // `writeCallback` samples it on ENTRY, so `ResponseStream.cancel()` is
-    // observed on the very next body chunk, and on every backpressure poll
-    // iteration (BACKPRESSURE_POLL_NS, 5 ms) while the queue is full.
-    //
-    // LIMITATION: with zero inbound bytes (a reasoning model paused
-    // mid-thought, or a stalled upstream) `writeCallback` never runs, so the
-    // transfer itself cannot observe the flag. The consumer still returns
-    // immediately — `SharedState.cancel()` wakes it with `error.Cancelled` —
-    // but `ResponseStream.deinit()`'s `thread.join()` waits for the next body
-    // byte or `CURLOPT_TIMEOUT_MS`. Closing that last gap needs
-    // XFERINFOFUNCTION (disabled above for the segfault reason).
-    // NOTE: headerCallback does NOT sample it — header lines arrive ahead of
-    // the body and its only early-out is a genuine allocation failure.
-    _ = setoptLong(handle, curl.OPT.NOPROGRESS, @as(c_long, 1));
+    // Progress callback: the ONLY sampler of `cancelled` that runs while libcurl is parked in a
+    // socket read. With NOPROGRESS=1 and no bytes arriving, nothing observed the flag and `deinit()`'s
+    // join() waited for the peer or CURLOPT_TIMEOUT_MS (measured: 475 ms on one idle SSE chat, 1 h
+    // under our production timeout). NOPROGRESS=0 caps that at libcurl's own progress tick (~1 s).
+    _ = curl.easy_setopt_raw(handle, curl.OPT.XFERINFOFUNCTION, @as(curl.XferInfoCallback, @ptrCast(&progressCallback)));
+    // The SAME pointer as WRITEDATA: the old wiring segfaulted because this was never set at all.
+    _ = curl.easy_setopt_raw(handle, curl.OPT.XFERINFODATA, @as(*anyopaque, @ptrCast(state)));
+    _ = setoptLong(handle, curl.OPT.NOPROGRESS, @as(c_long, 0));
 
     const thread = std.Thread.spawn(.{}, streamWorker, .{state}) catch |err| switch (err) {
         error.ThreadQuotaExceeded,
@@ -1755,6 +1760,49 @@ const streaming_tests = struct {
         try testing.expect(cancel_elapsed_ms < 1_500);
 
         stream.deinit(); // cancel() again + join()
+    }
+
+    // `deinit()` must not wait for a byte that never comes.
+    //
+    // This is the join half of the same hole: `cancel()` wakes the CONSUMER at once, but the
+    // worker's `easy_perform` is parked in a socket read with no body bytes to hand it, so
+    // `cancelled` used to be unobservable until the peer spoke or CURLOPT_TIMEOUT_MS expired
+    // (measured 475 ms on one idle SSE chat; 1 h under a production timeout). The progress
+    // callback is the only sampler that runs while parked, which bounds the join at libcurl's
+    // own tick — so the ceiling here is 1.5 s against a 4 s stall, not "any day now".
+    test "stream: deinit() returns promptly after cancel() on a silent transfer" {
+        if (builtin.single_threaded) return error.SkipZigTest;
+        const allocator = testing.allocator;
+        const io = std.testing.io;
+
+        const ts = try makeTestServer(allocator, io);
+        defer ts.deinit();
+
+        var url_buf: [256]u8 = undefined;
+        const url = try ts.urlBuf("/stall", &url_buf);
+
+        var client = custom_http_client.Client.init(allocator);
+        defer client.deinit();
+        var stream = client.openStream(io, .{ .method = .GET, .url = url }, .{
+            .timeout_ms = 60_000,
+        }) catch |err| switch (err) {
+            error.ConnectionRefused, error.ConnectionTimeout,
+            error.OperationTimedOut => return error.SkipZigTest,
+            else => return err,
+        };
+
+        // Let the worker reach `easy_perform`: /stall sends nothing for 4 s, so nothing can arrive.
+        std.Io.sleep(io, .{ .nanoseconds = 200 * std.time.ns_per_ms }, .real) catch {};
+
+        stream.cancel();
+        const started = std.Io.Timestamp.now(io, .awake).nanoseconds;
+        stream.deinit(); // cancel() again + join() + free
+        const elapsed_ms = @divTrunc(
+            std.Io.Timestamp.now(io, .awake).nanoseconds - started,
+            std.time.ns_per_ms,
+        );
+
+        try testing.expect(elapsed_ms < 1_500);
     }
 
     // A cancel must also win over chunks ALREADY sitting in the queue: the

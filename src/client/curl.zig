@@ -110,7 +110,10 @@ pub const SSLOPT = struct {
 /// to be at file top-level (per zig-language-quirks rule #5).
 pub const WriteCallback = *const fn (buf: [*]const u8, size: u64, nmemb: u64, userdata: *anyopaque) callconv(.c) u64;
 pub const HeaderCallback = *const fn (buf: [*]const u8, size: u64, nmemb: u64, userdata: *anyopaque) callconv(.c) u64;
-pub const ProgressCallback = *const fn (handle: *C.CURL, dltotal: c_longlong, dlnow: c_longlong, ultotal: c_longlong, ulnow: c_longlong, userdata: *anyopaque) callconv(.c) c_int;
+/// `curl_xferinfo_callback`: `clientp` FIRST, four `curl_off_t`, no CURL handle, and a non-zero
+/// return aborts the transfer. The old shape (handle first, six arguments) was the segfault: libcurl
+/// passed `clientp` where this read a handle, and the userdata came from a register nobody wrote.
+pub const XferInfoCallback = *const fn (clientp: *anyopaque, dltotal: C.curl_off_t, dlnow: C.curl_off_t, ultotal: C.curl_off_t, ulnow: C.curl_off_t) callconv(.c) c_int;
 
 // ============================================================================
 // Tests — moved here from `cpu_usage_test.zig` (the separate `*_test.zig` file was
