@@ -75,6 +75,8 @@ pub const delete = client.delete;
 //   - `zig build test-server` → server suites only   (filter `server.`)
 //   - `zig build test-client` → client suites only   (filter `client.`)
 test {
+    // --- shared ---
+    _ = @import("log.zig");
     // --- server: HTTP core ---
     _ = @import("server/http_server.zig");
     _ = @import("server/http_parser.zig");

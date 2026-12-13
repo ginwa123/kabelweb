@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const builtin = @import("builtin");
+const log = @import("../log.zig");
 
 pub const http_parser = @import("http_parser.zig");
 pub const router = @import("router.zig");
@@ -81,7 +82,7 @@ fn ensureWinsockInitialized() void {
     const version: c_ushort = (2 << 8) | 2;
     const rc = winsock.WSAStartup(version, &wsa_data);
     if (rc != 0) {
-        std.log.err("WSAStartup failed with rc={d}", .{rc});
+        log.err("WSAStartup failed with rc={d}", .{rc});
         return;
     }
     wsa_initialized = true;
@@ -400,9 +401,9 @@ pub const GinwaServer = struct {
         }
 
         if (self.cronjob_manager.start()) |_| {
-            std.log.info("Cronjob manager running (1s tick)\n", .{});
+            log.info("Cronjob manager running (1s tick)\n", .{});
         } else |err| {
-            std.log.info("HTTP_SERVER: cronjob manager start failed: {s}\n", .{@errorName(err)});
+            log.info("HTTP_SERVER: cronjob manager start failed: {s}\n", .{@errorName(err)});
         }
 
         self.is_running = true;
@@ -432,14 +433,14 @@ pub const GinwaServer = struct {
 
         var n: usize = cfg.loop_count;
         if (n > max_multi_loops) {
-            std.log.info("HTTP_SERVER: clamping loops {d} → {d} (max_multi_loops)\n", .{ n, max_multi_loops });
+            log.info("HTTP_SERVER: clamping loops {d} → {d} (max_multi_loops)\n", .{ n, max_multi_loops });
             n = max_multi_loops;
         }
 
         if (self.cronjob_manager.start()) |_| {
-            std.log.info("Cronjob manager running (1s tick)\n", .{});
+            log.info("Cronjob manager running (1s tick)\n", .{});
         } else |err| {
-            std.log.info("HTTP_SERVER: cronjob manager start failed: {s}\n", .{@errorName(err)});
+            log.info("HTTP_SERVER: cronjob manager start failed: {s}\n", .{@errorName(err)});
         }
 
         if (self.address.sock_fd != -1) {
@@ -545,7 +546,7 @@ pub const GinwaServer = struct {
         }
         self.el_multi_count = 0;
         self.el_stats = total;
-        std.log.info(
+        log.info(
             "HTTP_SERVER: multi-loop exit loops={d} accepted={d} served={d}\n",
             .{ n, total.accepted, total.served },
         );
@@ -897,7 +898,7 @@ fn runSseServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
         if (err == error.WouldBlock) {
             manager_owns_conn = true;
         } else {
-            std.log.info("SSE handler error: {s}\n", .{@errorName(err)});
+            log.info("SSE handler error: {s}\n", .{@errorName(err)});
         }
     };
 
@@ -975,7 +976,7 @@ fn runWsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
         return;
     };
     ws.handler(ws.ctx, ws.req, ctx_ptr, fd, &client_id) catch |err| {
-        std.log.info("WebSocket handler error: {s}\n", .{@errorName(err)});
+        log.info("WebSocket handler error: {s}\n", .{@errorName(err)});
     };
 
     const close_payload = "\x03\xe8"; // status 1000 normal closure
@@ -1003,7 +1004,7 @@ fn runH2Serve(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
     var fixed = std.heap.stackFallback(64 * 1024, arena.allocator());
     const stream: Stream = .{ .plain = fd };
     http2_server.serveConnection(server, stream, fixed.get(), data, .{}) catch |err| {
-        std.log.info("HTTP_SERVER: h2 connection ended: {s}\n", .{@errorName(err)});
+        log.info("HTTP_SERVER: h2 connection ended: {s}\n", .{@errorName(err)});
     };
     closeFd(fd);
 }
@@ -1021,20 +1022,20 @@ fn runTlsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
         return;
     };
     var tls_conn = tls_mod.Conn.accept(tls_ctx, fd) catch |err| {
-        std.log.info("HTTP_SERVER: TLS handshake failed: {s}\n", .{@errorName(err)});
+        log.info("HTTP_SERVER: TLS handshake failed: {s}\n", .{@errorName(err)});
         closeFd(fd);
         return;
     };
     defer tls_conn.deinit();
     const stream: Stream = .{ .tls = @ptrCast(tls_conn) };
     const negotiated = tls_conn.selectedAlpn();
-    std.log.info("HTTP_SERVER: TLS ok (alpn='{s}' len={d})\n", .{ negotiated, negotiated.len });
+    log.info("HTTP_SERVER: TLS ok (alpn='{s}' len={d})\n", .{ negotiated, negotiated.len });
     if (std.mem.eql(u8, negotiated, tls_mod.alpn_h2)) {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         var fixed = std.heap.stackFallback(64 * 1024, arena.allocator());
         http2_server.serveConnection(server, stream, fixed.get(), "", .{}) catch |err| {
-            std.log.info("HTTP_SERVER: h2 (TLS) connection ended: {s}\n", .{@errorName(err)});
+            log.info("HTTP_SERVER: h2 (TLS) connection ended: {s}\n", .{@errorName(err)});
         };
         closeFd(fd);
         return;
@@ -1262,7 +1263,7 @@ const event_loop_server_tests = struct {
 
         fn run(self: *ServerThread) void {
             self.server.listenEventLoop(self.cfg) catch |err| {
-                std.log.info("ServerThread: listenEventLoop failed: {s}\n", .{@errorName(err)});
+                log.info("ServerThread: listenEventLoop failed: {s}\n", .{@errorName(err)});
                 self.err = err;
             };
         }
@@ -1481,7 +1482,7 @@ const event_loop_server_tests = struct {
         const t = try std.Thread.spawn(.{}, MultiThread.run, .{&mt});
         std.Io.sleep(std.testing.io, .{ .nanoseconds = 150 * std.time.ns_per_ms }, .real) catch {};
         if (mt.err) |err| {
-            std.log.info("listenEventLoop(multi) failed: {s}\n", .{@errorName(err)});
+            log.info("listenEventLoop(multi) failed: {s}\n", .{@errorName(err)});
             return err;
         }
 
@@ -2240,7 +2241,7 @@ const http_server_tests = struct {
             @intCast(@intFromPtr(pipe_fds[0]))
         else
             @intCast(pipe_fds[0])) catch |err| {
-            std.log.info("readFullRequest failed: {s}\n", .{@errorName(err)});
+            log.info("readFullRequest failed: {s}\n", .{@errorName(err)});
             return err;
         };
         defer allocator.free(result);

@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const log = @import("../log.zig");
 
 const nb = @import("nb_socket.zig");
 const http_parser = @import("http_parser.zig");
@@ -1581,7 +1582,7 @@ const event_loop_tests = struct {
         else
             0;
         if (bare > budget) {
-            std.log.info(
+            log.info(
                 "static serve closed {d} of {d} connections with ZERO bytes " ++
                     "({d} of them on the hijack arm) — that is " ++
                     "net::ERR_EMPTY_RESPONSE in a browser, and one lost asset " ++

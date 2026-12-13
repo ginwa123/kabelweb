@@ -44,7 +44,7 @@ const LOOP_COUNT = 4;
 /// Scoped logger for all SSE-manager diagnostics. Output goes to stderr.
 /// Prefixed with `[sse]` so the stream of disconnects is greppable in
 /// the nalar log without needing to filter every log line.
-const log = std.log.scoped(.sse);
+const log = @import("../log.zig").scoped(.sse);
 
 /// Why a client was removed. Required parameter on every remove path so
 /// we can correlate the disconnects the frontend sees with the actual
