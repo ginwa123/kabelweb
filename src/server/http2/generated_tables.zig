@@ -1,13 +1,4 @@
-//! GENERATED FILE — DO NOT EDIT BY HAND.
-//!
-//! Regenerate with:
-//!   python3 tools/gen_hpack_tables.py --rfc <rfc7541.txt> --out-tables <this file> --out-vectors <...>
-//!
-//! Sources (both are checked against each other by the generator, which refuses
-//! to emit if they disagree):
-//!   * RFC 7541 Appendix A — HPACK Static Table (61 entries)
-//!   * RFC 7541 Appendix B — HPACK Huffman Code (257 symbols incl. EOS)
-//!   * the reference implementation `hpack` (independent transcription)
+//! GENERATED FILE — DO NOT EDIT BY HAND. Regenerate with: python3 tools/gen_hpack_tables.py --rfc <rfc7541.txt> --out-tables <this file> --out-vectors <...> Sources (both are checked against each other by the generator, which refuses to emit if they disagree): RFC 7541 Appendix A — HPACK Static Table (61 entries) RFC 7541 Appendix B — HPACK Huffman Code (257 symbols incl. EOS) the reference implementation `hpack` (independent transcription)
 
 pub const StaticEntry = struct { name: []const u8, value: []const u8 };
 

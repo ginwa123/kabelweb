@@ -1,10 +1,4 @@
-//! Public API surface for kabelweb's client half.
-//!
-//! Consumers import this file as `@import("kabelweb").client` and
-//! reach `Client`, `Request`, `Response`, etc. directly.
-//!
-//! Naming style matches `std.http.Client` and the existing
-//! `modules/http/HttpClient.zig` so this module is a drop-in shape.
+//! Public API surface for kabelweb's client half. Consumers import this file as `@import("kabelweb").client` and reach `Client`, `Request`, `Response`, etc. directly. Naming style matches `std.http.Client` and the existing `modules/http/HttpClient.zig` so this module is a drop-in shape.
 
 const client_mod = @import("client.zig");
 const request_mod = @import("request.zig");
@@ -33,19 +27,4 @@ pub const ResponseStream = stream_mod.ResponseStream;
 pub const StreamScanner = stream_mod.StreamScanner;
 pub const openStream = stream_mod.openStream;
 
-// ----- Tests -----
-//
-// The client suites are colocated with the implementation they cover:
-// `client.zig`, `methods.zig`, `request.zig`, `response.zig`, `stream.zig`,
-// `curl.zig` and `options.zig` each carry their own `test { ... }` blocks
-// (the old `*_test.zig` files were merged into them and deleted).
-//
-// Test discovery lives in the package root (`src/root.zig`) because the test
-// targets are rooted there — that is also what lets the client suites reach
-// the in-process server through `@import("../server/http_server.zig")`
-// (a relative import that must stay inside the module path). Keeping the
-// discovery block here would make this file's own module root `src/client/`,
-// which rejects that relative import.
-//
-// `zig build test-client` runs exactly these suites: the root is compiled
-// with the `client.` test-name filter.
+// ----- Tests ----- The client suites are colocated with the implementation they cover: `client.zig`, `methods.zig`, `request.zig`, `response.zig`, `stream.zig`, `curl.zig` and `options.zig` each carry their own `test { ... }` blocks (the old `*_test.zig` files were merged into them and deleted). Test discovery lives in the package root (`src/root.zig`) because the test targets are rooted there — that is also what lets the client suites reach the in-process server through `@import("../server/http_server.zig")` (a relative import that must stay inside the module path). Keeping the discovery block here would make this file's own module root `src/client/`, which rejects that relative import. `zig build test-client` runs exactly these suites: the root is compiled with the `client.` test-name filter.

@@ -1,19 +1,4 @@
-//! HPACK header compression (RFC 7541).
-//!
-//! This file implements the four primitive codecs (§5.1 integers, §5.2 strings,
-//! §6.1/6.2 indexed + literal representations, §6.3 dynamic table size update)
-//! plus a stateful Decoder that owns the dynamic table, and a deliberately
-//! simple Encoder.
-//!
-//! The Encoder never writes to a dynamic table. WHY: an encoder that never adds
-//! entries can never desynchronise with the decoder, and it still produces
-//! spec-legal blocks (static-table indexing + literal-without-indexing). That
-//! keeps the first cut obviously correct; richer encoders can layer on later
-//! without changing this interface.
-//!
-//! Decoding is where correctness actually matters, so the Decoder is strict:
-//! malformed representations, out-of-range indices, undersized table updates
-//! and oversized header lists are all rejected rather than papered over.
+//! HPACK header compression (RFC 7541). This file implements the four primitive codecs (§5.1 integers, §5.2 strings, §6.1/6.2 indexed + literal representations, §6.3 dynamic table size update) plus a stateful Decoder that owns the dynamic table, and a deliberately simple Encoder. The Encoder never writes to a dynamic table. WHY: an encoder that never adds entries can never desynchronise with the decoder, and it still produces spec-legal blocks (static-table indexing + literal-without-indexing). That keeps the first cut obviously correct; richer encoders can layer on later without changing this interface. Decoding is where correctness actually matters, so the Decoder is strict: malformed representations, out-of-range indices, undersized table updates and oversized header lists are all rejected rather than papered over.
 
 const std = @import("std");
 const huffman = @import("huffman.zig");
@@ -29,16 +14,12 @@ pub const Error = error{
     OutOfMemory,
 };
 
-/// Per-entry overhead mandated by RFC 7541 §4.1 (counts the 32-byte
-/// bookkeeping the spec assumes).
+/// Per-entry overhead mandated by RFC 7541 §4.1 (counts the 32-byte bookkeeping the spec assumes).
 const entry_overhead: usize = 32;
 
 // ─── §5.1 Integer representation ────────────────────────────────────────────
 
-/// Decode a prefixed integer. `prefix_bits` is N (1..8); the first octet's low
-/// N bits are the value's low bits, and any higher bits are the caller's
-/// representation flags (masked off here). Returns the value and how many
-/// octets were consumed.
+/// Decode a prefixed integer. `prefix_bits` is N (1..8); the first octet's low N bits are the value's low bits, and any higher bits are the caller's representation flags (masked off here). Returns the value and how many octets were consumed.
 pub fn decodeInteger(data: []const u8, prefix_bits: u5) Error!struct { value: usize, consumed: usize } {
     if (data.len == 0) return error.CompressionError;
 
@@ -55,9 +36,7 @@ pub fn decodeInteger(data: []const u8, prefix_bits: u5) Error!struct { value: us
         pos += 1;
         const m: usize = b & 0x7f;
 
-        // RFC 7541 §5.1 caps integers at 2^32-1. The first octet already
-        // supplies up to 8 bits, so a continuation at shift 28 may only carry
-        // the 4 remaining bits, and anything at shift >= 32 is out of range.
+        // RFC 7541 §5.1 caps integers at 2^32-1. The first octet already supplies up to 8 bits, so a continuation at shift 28 may only carry the 4 remaining bits, and anything at shift >= 32 is out of range.
         if (shift >= 32) return error.IntegerOverflow;
         if (shift == 28 and m > 0x0f) return error.IntegerOverflow;
 
@@ -68,9 +47,7 @@ pub fn decodeInteger(data: []const u8, prefix_bits: u5) Error!struct { value: us
     return .{ .value = value, .consumed = pos };
 }
 
-/// Encode `value` with an N-bit prefix. `prefix` carries the representation
-/// bits to OR into the first octet (e.g. 0x40 for literal-with-incremental-
-/// indexing); pass 0 when there are none. Its low `prefix_bits` must be zero.
+/// Encode `value` with an N-bit prefix. `prefix` carries the representation bits to OR into the first octet (e.g. 0x40 for literal-with-incremental- indexing); pass 0 when there are none. Its low `prefix_bits` must be zero.
 pub fn encodeInteger(alloc: std.mem.Allocator, out: *std.ArrayList(u8), value: usize, prefix_bits: u5, prefix: u8) !void {
     const max_prefix: usize = (@as(usize, 1) << prefix_bits) - 1;
     if (value < max_prefix) {
@@ -88,9 +65,7 @@ pub fn encodeInteger(alloc: std.mem.Allocator, out: *std.ArrayList(u8), value: u
 
 // ─── §5.2 String literal representation ─────────────────────────────────────
 
-/// Decode a length-prefixed string. The returned slice is allocated with
-/// `alloc`; Huffman payloads are decoded first. High bit of the first octet is
-/// the Huffman flag, the low 7 bits are the length prefix.
+/// Decode a length-prefixed string. The returned slice is allocated with `alloc`; Huffman payloads are decoded first. High bit of the first octet is the Huffman flag, the low 7 bits are the length prefix.
 pub fn decodeString(alloc: std.mem.Allocator, data: []const u8) Error!struct { value: []const u8, consumed: usize } {
     if (data.len == 0) return error.CompressionError;
     const is_huffman = data[0] & 0x80 != 0;
@@ -108,8 +83,7 @@ pub fn decodeString(alloc: std.mem.Allocator, data: []const u8) Error!struct { v
     return .{ .value = try alloc.dupe(u8, raw), .consumed = consumed };
 }
 
-/// Encode a string literal without Huffman. Always legal, and simpler to
-/// reason about than the Huffman path.
+/// Encode a string literal without Huffman. Always legal, and simpler to reason about than the Huffman path.
 pub fn encodeString(alloc: std.mem.Allocator, out: *std.ArrayList(u8), value: []const u8) !void {
     try encodeInteger(alloc, out, value.len, 7, 0x00);
     try out.appendSlice(alloc, value);
@@ -142,16 +116,12 @@ pub fn staticEntry(index: usize) Pair {
 
 // ─── Decoder ────────────────────────────────────────────────────────────────
 
-/// Stateful HPACK decoder. Owns the dynamic table; header-list entries handed
-/// to the caller are separately allocated so they never alias table state (a
-/// later eviction inside the same block can't pull a name out from under you).
+/// Stateful HPACK decoder. Owns the dynamic table; header-list entries handed to the caller are separately allocated so they never alias table state (a later eviction inside the same block can't pull a name out from under you).
 pub const Decoder = struct {
     alloc: std.mem.Allocator,
-    /// Hard ceiling from SETTINGS_HEADER_TABLE_SIZE; a size update may never
-    /// exceed it.
+    /// Hard ceiling from SETTINGS_HEADER_TABLE_SIZE; a size update may never exceed it.
     max_table_size: u32,
-    /// Maximum decoded header list size (sum of name+value+32), 0 = no limit
-    /// is not assumed here — callers pass a real cap.
+    /// Maximum decoded header list size (sum of name+value+32), 0 = no limit is not assumed here — callers pass a real cap.
     max_header_list_size: u32,
     /// Current table limit, mutable via §6.3 dynamic table size updates.
     table_size: u32,
@@ -219,8 +189,7 @@ pub const Decoder = struct {
         self.evictToFit();
     }
 
-    /// §4.4: insert at the newest position, evicting oldest entries as needed.
-    /// An entry larger than the whole table empties it instead of being stored.
+    /// §4.4: insert at the newest position, evicting oldest entries as needed. An entry larger than the whole table empties it instead of being stored.
     fn addEntry(self: *Decoder, name: []const u8, value: []const u8) Error!void {
         const raw_size = name.len + value.len + entry_overhead;
         if (raw_size > std.math.maxInt(u32)) return error.CompressionError;
@@ -246,8 +215,7 @@ pub const Decoder = struct {
         self.used_size += entry_size;
     }
 
-    /// Resolve a 1-based index against the static table (1..61) then the
-    /// dynamic table (62..). Returned slices are borrowed from the tables.
+    /// Resolve a 1-based index against the static table (1..61) then the dynamic table (62..). Returned slices are borrowed from the tables.
     fn lookup(self: *Decoder, index: usize) Error!Pair {
         if (index == 0) return error.CompressionError;
         if (index <= tables.static_table.len) {
@@ -270,9 +238,7 @@ pub const Decoder = struct {
 
     const ResolvedName = struct { name: []const u8, owned: bool, consumed: usize };
 
-    /// Resolve the name portion of a literal representation: index 0 means the
-    /// name follows as a string literal (owned by us), otherwise it is an index
-    /// into the static or dynamic table (borrowed).
+    /// Resolve the name portion of a literal representation: index 0 means the name follows as a string literal (owned by us), otherwise it is an index into the static or dynamic table (borrowed).
     fn readName(self: *Decoder, data: []const u8, index: usize) Error!ResolvedName {
         if (index == 0) {
             const s = try decodeString(self.alloc, data);
@@ -282,8 +248,7 @@ pub const Decoder = struct {
         return .{ .name = e.name, .owned = false, .consumed = 0 };
     }
 
-    /// Decode one header block. Appends to `out`; every appended pair is owned
-    /// by the caller (free with the same allocator).
+    /// Decode one header block. Appends to `out`; every appended pair is owned by the caller (free with the same allocator).
     pub fn decode(self: *Decoder, block: []const u8, out: *std.ArrayList(Pair)) Error!void {
         var pos: usize = 0;
         var list_size: usize = 0;
@@ -324,9 +289,7 @@ pub const Decoder = struct {
                 if (iv.value > std.math.maxInt(u32)) return error.CompressionError;
                 try self.setTableSize(@intCast(iv.value));
             } else {
-                // §6.2.2 Literal without Indexing (0000xxxx) and
-                // §6.2.3 Literal Never Indexed (0001xxxx): same wire shape,
-                // and neither touches the dynamic table.
+                // §6.2.2 Literal without Indexing (0000xxxx) and §6.2.3 Literal Never Indexed (0001xxxx): same wire shape, and neither touches the dynamic table.
                 const iv = try decodeInteger(block[pos..], 4);
                 pos += iv.consumed;
                 const named = try self.readName(block[pos..], iv.value);
@@ -349,10 +312,7 @@ pub const Decoder = struct {
 
 // ─── Encoder ────────────────────────────────────────────────────────────────
 
-/// Minimal-correct HPACK encoder. Static-table exact matches use the indexed
-/// form; everything else uses literal-without-indexing (0x00) with a static
-/// name index when available, else an inline name. It never adds to a dynamic
-/// table, so both sides stay trivially in sync.
+/// Minimal-correct HPACK encoder. Static-table exact matches use the indexed form; everything else uses literal-without-indexing (0x00) with a static name index when available, else an inline name. It never adds to a dynamic table, so both sides stay trivially in sync.
 pub const Encoder = struct {
     alloc: std.mem.Allocator,
 
@@ -371,8 +331,7 @@ pub const Encoder = struct {
                 continue;
             }
 
-            // Literal without indexing: represent the name by static index if
-            // we can, otherwise inline it (index 0).
+            // Literal without indexing: represent the name by static index if we can, otherwise inline it (index 0).
             if (findStaticName(h.name)) |name_idx| {
                 try encodeInteger(self.alloc, out, name_idx, 4, 0x00);
             } else {
@@ -384,13 +343,7 @@ pub const Encoder = struct {
     }
 };
 
-// ============================================================================
-// Tests — moved here from `hpack_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = hpack_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `hpack_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = hpack_tests; }` below pulls them into the run. ============================================================================
 
 const hpack_tests = struct {
     const hpack = @import("hpack.zig");
@@ -511,9 +464,7 @@ const hpack_tests = struct {
             for (c.steps) |step| {
                 var out = std.ArrayList(hpack.Pair).empty;
                 defer freePairs(testing.allocator, &out);
-                // The SAME decoder spans the steps: the dynamic table (and its
-                // eviction behaviour) must carry over, which is what makes C.5/C.6
-                // a real test of dynamic indexing.
+                // The SAME decoder spans the steps: the dynamic table (and its eviction behaviour) must carry over, which is what makes C.5/C.6 a real test of dynamic indexing.
                 try dec.decode(step.block, &out);
                 try expectPairsEqual(step.expected, out.items);
             }
@@ -670,8 +621,7 @@ const hpack_tests = struct {
         try testing.expect(out.items.len > 0);
         try testing.expectEqual(@as(u8, 0x00), out.items[0]);
 
-        // Known name (static index 8 = :status), non-static value -> the literal
-        // form reuses the name index (8 fits a 4-bit prefix in one octet).
+        // Known name (static index 8 = :status), non-static value -> the literal form reuses the name index (8 fits a 4-bit prefix in one octet).
         out.clearRetainingCapacity();
         try enc.encode(&[_]hpack.Pair{.{ .name = ":status", .value = "418" }}, &out);
         try testing.expect(out.items.len > 0);

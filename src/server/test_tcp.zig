@@ -1,12 +1,4 @@
-//! Cross-platform TCP helpers for event-loop tests (POSIX + Windows).
-//!
-//! The loopback tests need real `socket/bind/listen/connect/read/write`
-//! on both families. POSIX uses raw `posix.system` syscalls (same shape
-//! as `http_server.zig:Address`); Windows uses Winsock directly (same
-//! declaration style as `test_helpers.zig` — production fds stay `i32`
-//! SOCKET values, `ws2_32` links via Zig's shipped import libs).
-//!
-//! Test-only: production code must use `nb_socket.zig`.
+//! Cross-platform TCP helpers for event-loop tests (POSIX + Windows). The loopback tests need real `socket/bind/listen/connect/read/write` on both families. POSIX uses raw `posix.system` syscalls (same shape as `http_server.zig:Address`); Windows uses Winsock directly (same declaration style as `test_helpers.zig` — production fds stay `i32` SOCKET values, `ws2_32` links via Zig's shipped import libs). Test-only: production code must use `nb_socket.zig`.
 
 const std = @import("std");
 const builtin = @import("builtin");

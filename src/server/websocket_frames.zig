@@ -1,32 +1,4 @@
-//! WebSocket frame parser and encoder (RFC 6455 §5).
-//!
-//! This module converts between raw WebSocket frames on the wire and the
-//! `Frame` struct. It is the only part of the WebSocket implementation that
-//! touches the wire format — the manager and handshake modules build on top.
-//!
-//! Reference: <https://datatracker.ietf.org/doc/html/rfc6455#section-5>
-//!
-//! Frame header layout (always big-endian on the wire):
-//!   byte 0: FIN (1) | RSV (3) | opcode (4)
-//!   byte 1: MASK (1) | payload_len (7)
-//!   bytes 2..2+(0|2|8): extended payload length
-//!   bytes 2..6 or 4..8: 4-byte mask key (only if MASK=1)
-//!   bytes ...: payload (XOR-masked with the rotating mask key)
-//!
-//! Length encoding:
-//!   - 0..125: literal payload length in the 7-bit field.
-//!   - 126: the next 2 bytes are the 16-bit payload length (network byte order).
-//!   - 127: the next 8 bytes are the 64-bit payload length.
-//!
-//! Opcodes (RFC 6455 §5.2):
-//!   0x0 continuation, 0x1 text, 0x2 binary,
-//!   0x8 close, 0x9 ping, 0xA pong
-//!
-//! Masking requirement (RFC 6455 §5.1):
-//!   - Clients MUST mask all frames sent to the server.
-//!   - Servers MUST NOT mask frames sent to the client.
-//!   The parser therefore rejects unmasked frames from the client side
-//!   with `error.UnmaskedFrameFromClient`.
+//! WebSocket frame parser and encoder (RFC 6455 §5). This module converts between raw WebSocket frames on the wire and the `Frame` struct. It is the only part of the WebSocket implementation that touches the wire format — the manager and handshake modules build on top. Reference: <https://datatracker.ietf.org/doc/html/rfc6455#section-5> Frame header layout (always big-endian on the wire): byte 0: FIN (1) | RSV (3) | opcode (4) byte 1: MASK (1) | payload_len (7) bytes 2..2+(0|2|8): extended payload length bytes 2..6 or 4..8: 4-byte mask key (only if MASK=1) bytes ...: payload (XOR-masked with the rotating mask key) Length encoding: - 0..125: literal payload length in the 7-bit field. - 126: the next 2 bytes are the 16-bit payload length (network byte order). - 127: the next 8 bytes are the 64-bit payload length. Opcodes (RFC 6455 §5.2): 0x0 continuation, 0x1 text, 0x2 binary, 0x8 close, 0x9 ping, 0xA pong Masking requirement (RFC 6455 §5.1): - Clients MUST mask all frames sent to the server. - Servers MUST NOT mask frames sent to the client. The parser therefore rejects unmasked frames from the client side with `error.UnmaskedFrameFromClient`.
 
 const std = @import("std");
 
@@ -42,10 +14,7 @@ pub const Opcode = enum(u4) {
     // 0xB..0xF reserved for control frames
 };
 
-/// A parsed WebSocket frame.
-///
-/// `payload` is freshly allocated by `parseFrame` (the caller owns it and
-/// must call `deinit` to free). The wire bytes are not retained.
+/// A parsed WebSocket frame. `payload` is freshly allocated by `parseFrame` (the caller owns it and must call `deinit` to free). The wire bytes are not retained.
 pub const Frame = struct {
     fin: bool,
     rsv: u3,
@@ -61,17 +30,13 @@ pub const Frame = struct {
     }
 };
 
-/// Input for `encodeFrame`. The mask bit is controlled by the encoder —
-/// callers do not set it. The encoder always produces unmasked frames
-/// (the server must not mask per RFC 6455 §5.1).
+/// Input for `encodeFrame`. The mask bit is controlled by the encoder — callers do not set it. The encoder always produces unmasked frames (the server must not mask per RFC 6455 §5.1).
 pub const EncodeInput = struct {
     opcode: Opcode,
     payload: []const u8,
 };
 
-/// Encode a WebSocket frame into a freshly-allocated byte slice.
-///
-/// The returned slice is owned by the caller (free with `allocator.free`).
+/// Encode a WebSocket frame into a freshly-allocated byte slice. The returned slice is owned by the caller (free with `allocator.free`).
 pub fn encodeFrame(allocator: std.mem.Allocator, input: EncodeInput) ![]u8 {
     var buf = std.ArrayList(u8).empty;
     errdefer buf.deinit(allocator);
@@ -104,17 +69,7 @@ pub fn encodeFrame(allocator: std.mem.Allocator, input: EncodeInput) ![]u8 {
     return buf.toOwnedSlice(allocator);
 }
 
-/// Parse a complete WebSocket frame from raw bytes.
-///
-/// The wire buffer must contain the entire frame (header + masking key + payload).
-/// For streaming parsing, the caller should read more bytes until `parseFrame`
-/// succeeds — see `error.IncompleteFrame` for the recoverable case.
-///
-/// Errors:
-///   - `error.IncompleteFrame` — the wire buffer is too short for the declared
-///     payload length. Caller should read more bytes and retry.
-///   - `error.UnmaskedFrameFromClient` — RFC 6455 §5.1 violation (server-side only).
-///   - `error.InvalidOpcode` — reserved opcode received.
+/// Parse a complete WebSocket frame from raw bytes. The wire buffer must contain the entire frame (header + masking key + payload). For streaming parsing, the caller should read more bytes until `parseFrame` succeeds — see `error.IncompleteFrame` for the recoverable case. Errors: - `error.IncompleteFrame` — the wire buffer is too short for the declared payload length. Caller should read more bytes and retry. - `error.UnmaskedFrameFromClient` — RFC 6455 §5.1 violation (server-side only). - `error.InvalidOpcode` — reserved opcode received.
 pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     if (wire.len < 2) return error.IncompleteFrame;
 
@@ -124,9 +79,7 @@ pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     const fin: bool = (b0 & 0x80) != 0;
     const rsv: u3 = @truncate(@as(u8, @intCast((b0 >> 4) & 0x07)));
     const opcode_raw: u4 = @truncate(@as(u8, @intCast(b0 & 0x0F)));
-    // Zig 0.16 removed std.meta.intToEnum. We validate the raw value against
-    // the allowed opcodes manually — values 0x3..0x7 (data) and 0xB..0xF
-    // (control) are reserved and rejected per RFC 6455 §5.2.
+    // Zig 0.16 removed std.meta.intToEnum. We validate the raw value against the allowed opcodes manually — values 0x3..0x7 (data) and 0xB..0xF (control) are reserved and rejected per RFC 6455 §5.2.
     const opcode: Opcode = switch (opcode_raw) {
         0x0 => .continuation,
         0x1 => .text,
@@ -171,9 +124,7 @@ pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
 
     if (wire.len < offset + payload_len) return error.IncompleteFrame;
 
-    // Allocate and unmask the payload. We always copy (never alias the wire
-    // buffer) because the wire buffer may be reused by the caller for the
-    // next frame.
+    // Allocate and unmask the payload. We always copy (never alias the wire buffer) because the wire buffer may be reused by the caller for the next frame.
     const payload = try allocator.alloc(u8, payload_len);
     if (masked) {
         unmaskInPlace(payload, wire[offset..offset + payload_len], mask_key);
@@ -189,18 +140,13 @@ pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     };
 }
 
-/// Information extracted from a Close frame payload (RFC 6455 §5.5.1).
-///
-/// The status code is a 2-byte big-endian unsigned integer. The "Normal
-/// Closure" code (1000) is the default when no payload is sent.
+/// Information extracted from a Close frame payload (RFC 6455 §5.5.1). The status code is a 2-byte big-endian unsigned integer. The "Normal Closure" code (1000) is the default when no payload is sent.
 pub const CloseInfo = struct {
     code: u16,
     reason: []const u8,
 };
 
-/// Decode the Close frame payload into a status code + reason.
-///
-/// An empty payload is treated as 1000 (Normal Closure) per RFC 6455 §5.5.1.
+/// Decode the Close frame payload into a status code + reason. An empty payload is treated as 1000 (Normal Closure) per RFC 6455 §5.5.1.
 pub fn decodeClosePayload(payload: []const u8) !CloseInfo {
     if (payload.len == 0) {
         return .{ .code = 1000, .reason = "" };
@@ -210,39 +156,11 @@ pub fn decodeClosePayload(payload: []const u8) !CloseInfo {
     return .{ .code = code, .reason = payload[2..] };
 }
 
-/// Generate a 4-byte random mask key for client→server frames.
-///
-/// RFC 6455 §5.3: "The masking key is a 32-bit value chosen at random by
-/// the client. ... When preparing a masked frame, the client MUST pick a
-/// fresh masking key from the set of allowed 32-bit values."
+/// Generate a 4-byte random mask key for client→server frames. RFC 6455 §5.3: "The masking key is a 32-bit value chosen at random by the client. ... When preparing a masked frame, the client MUST pick a fresh masking key from the set of allowed 32-bit values."
 pub fn generateMaskKey() [4]u8 {
     var key: [4]u8 = undefined;
 
-    // Pick the strongest random source available on this OS. `std.c`
-    // exposes `getrandom` only on Linux/FreeBSD (and only on Linux with
-    // glibc >= 2.25); on macOS / Windows it resolves to an empty
-    // struct, so calling it is a type error on those platforms. Gate
-    // by target OS and fall through to the LCG fallback otherwise.
-    //
-    // The mask key is a client→server direction requirement — server
-    // never sees inbound frames we generate keys for — so a non-
-    // cryptographic fallback is acceptable per RFC 6455 §5.3 (the
-    // masking key only protects against trivial proxy tampering, not
-    // attackers with the wire). The LCG fallback seeds from time-of-
-    // day and is unpredictable within a single process.
-    // Pick the strongest random source available on this OS. `std.c`
-    // exposes `getrandom` only on Linux/FreeBSD (and only on Linux with
-    // glibc >= 2.25); on macOS / Windows it resolves to the empty
-    // struct `{}` (or `void`), so calling it is a type error on those
-    // platforms. Gate by `@hasDecl` and by type — call only when the
-    // decl is a callable function pointer.
-    //
-    // The mask key is a client→server direction requirement — server
-    // never sees inbound frames we generate keys for — so a non-
-    // cryptographic fallback is acceptable per RFC 6455 §5.3 (the
-    // masking key only protects against trivial proxy tampering, not
-    // attackers with the wire). The LCG fallback seeds from time-of-
-    // day and is unpredictable within a single process.
+    // Pick the strongest random source available on this OS. `std.c` exposes `getrandom` only on Linux/FreeBSD (and only on Linux with glibc >= 2.25); on macOS / Windows it resolves to an empty struct, so calling it is a type error on those platforms. Gate by target OS and fall through to the LCG fallback otherwise. The mask key is a client→server direction requirement — server never sees inbound frames we generate keys for — so a non- cryptographic fallback is acceptable per RFC 6455 §5.3 (the masking key only protects against trivial proxy tampering, not attackers with the wire). The LCG fallback seeds from time-of- day and is unpredictable within a single process. Pick the strongest random source available on this OS. `std.c` exposes `getrandom` only on Linux/FreeBSD (and only on Linux with glibc >= 2.25); on macOS / Windows it resolves to the empty struct `{}` (or `void`), so calling it is a type error on those platforms. Gate by `@hasDecl` and by type — call only when the decl is a callable function pointer. The mask key is a client→server direction requirement — server never sees inbound frames we generate keys for — so a non- cryptographic fallback is acceptable per RFC 6455 §5.3 (the masking key only protects against trivial proxy tampering, not attackers with the wire). The LCG fallback seeds from time-of- day and is unpredictable within a single process.
     const got_random: ?isize = blk: {
         if (!@hasDecl(std.c, "getrandom")) break :blk null;
         const T = @TypeOf(std.c.getrandom);
@@ -251,16 +169,10 @@ pub fn generateMaskKey() [4]u8 {
     };
 
     if (got_random == null or got_random.? < 0) {
-        // Fall back to a non-cryptographic source on platforms without
-        // getrandom, or on the (vanishingly rare) getrandom failure.
-        // Mix in BOTH seconds and microseconds so two consecutive
-        // calls in the same second still produce different keys
-        // (otherwise generateMaskKey returns the same 4 bytes twice
-        // in a row — the random-bytes test catches this).
+        // Fall back to a non-cryptographic source on platforms without getrandom, or on the (vanishingly rare) getrandom failure. Mix in BOTH seconds and microseconds so two consecutive calls in the same second still produce different keys (otherwise generateMaskKey returns the same 4 bytes twice in a row — the random-bytes test catches this).
         var tv: std.c.timeval = .{ .sec = 0, .usec = 0 };
         _ = std.c.gettimeofday(&tv, null);
-        // Per-process call counter — guarantees uniqueness even when
-        // tv doesn't tick over between two calls.
+        // Per-process call counter — guarantees uniqueness even when tv doesn't tick over between two calls.
         const Calls = struct {
             var counter: u64 = 0;
         };
@@ -275,9 +187,7 @@ pub fn generateMaskKey() [4]u8 {
     return key;
 }
 
-/// XOR `payload` in place with a 4-byte rotating mask key (RFC 6455 §5.3).
-///
-/// The mask key repeats every 4 bytes: byte i is XORed with key[i % 4].
+/// XOR `payload` in place with a 4-byte rotating mask key (RFC 6455 §5.3). The mask key repeats every 4 bytes: byte i is XORed with key[i % 4].
 pub fn mask(payload: []u8, key: [4]u8) void {
     for (payload, 0..) |*b, i| {
         b.* ^= key[i % 4];
@@ -289,23 +199,16 @@ pub fn unmask(payload: []u8, key: [4]u8) void {
     mask(payload, key);
 }
 
-/// Decode a masked payload into a fresh buffer (helper for `parseFrame`).
-/// Allocates `out` and writes the unmasked bytes into it.
+/// Decode a masked payload into a fresh buffer (helper for `parseFrame`). Allocates `out` and writes the unmasked bytes into it.
 fn unmaskInPlace(out: []u8, masked: []const u8, key: [4]u8) void {
     for (masked, 0..) |m, i| {
         out[i] = m ^ key[i % 4];
     }
 }
 
-// ============================================================================
-// Tests
-// ============================================================================
+// ============================================================================ Tests ============================================================================
 
-// In-module tests live at the bottom of the file. The comprehensive wire-
-// format tests are in `the colocated frame-format tests below`. The tests here cover
-// the in-module helpers (`mask` / `unmask` symmetric, `decodeClosePayload`
-// empty payload) that the unit tests also exercise, providing a sanity
-// check that the public API and the implementation line up.
+// In-module tests live at the bottom of the file. The comprehensive wire- format tests are in `the colocated frame-format tests below`. The tests here cover the in-module helpers (`mask` / `unmask` symmetric, `decodeClosePayload` empty payload) that the unit tests also exercise, providing a sanity check that the public API and the implementation line up.
 const testing = std.testing;
 
 test "mask / unmask: identity round-trip" {
@@ -333,52 +236,17 @@ test "decodeClosePayload: payload with only code returns empty reason" {
     try testing.expectEqualStrings("", info.reason);
 }
 
-// ============================================================================
-// Tests — moved here from `websocket_frames_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = websocket_frames_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `websocket_frames_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = websocket_frames_tests; }` below pulls them into the run. ============================================================================
 
 const websocket_frames_tests = struct {
-    // Tests for the WebSocket frame parser/encoder (RFC 6455 section 5).
-    //
-    // These tests are written FIRST (TDD red phase). They describe the
-    // frame wire format and the behaviour we want from the parser/encoder.
-    // The implementation (websocket_frames.zig) is written ONLY to make
-    // these tests pass — no features without a failing test driving them.
-    //
-    // Frame format (RFC 6455 §5.2):
-    //   0                   1                   2                   3
-    //   0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-    //  +-+-+-+-+-------+-+-------------+-------------------------------+
-    //  |F|R|R|R| opcode|M| Payload len |    Extended payload length    |
-    //  |I|S|S|S|  (4)  |A|     (7)     |             (16/64)           |
-    //  |N|V|V|V|       |S|             |   (if payload len==126/127)   |
-    //  | |1|2|3|       |K|             |                               |
-    //  +-+-+-+-+-------+-+-------------+ - - - - - - - - - - - - - - +
-    //  |     Extended payload length continued, if payload len == 127  |
-    //  + - - - - - - - - - - - - - - - +-------------------------------+
-    //  |                               |Masking-key, if MASK set to 1  |
-    //  +-------------------------------+-------------------------------+
-    //  | Masking-key (continued)       |          Payload Data         |
-    //  +-------------------------------- - - - - - - - - - - - - - - +
-    //  :                     Payload Data continued ...                :
-    //  + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - +
-    //  |                     Payload Data (continued)                  |
-    //  +---------------------------------------------------------------+
+    // Tests for the WebSocket frame parser/encoder (RFC 6455 section 5). These tests are written FIRST (TDD red phase). They describe the frame wire format and the behaviour we want from the parser/encoder. The implementation (websocket_frames.zig) is written ONLY to make these tests pass — no features without a failing test driving them. Frame format (RFC 6455 §5.2): 0                   1                   2                   3 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 +-+-+-+-+-------+-+-------------+-------------------------------+ |F|R|R|R| opcode|M| Payload len |    Extended payload length    | |I|S|S|S|  (4)  |A|     (7)     |             (16/64)           | |N|V|V|V|       |S|             |   (if payload len==126/127)   | | |1|2|3|       |K|             |                               | +-+-+-+-+-------+-+-------------+ - - - - - - - - - - - - - - + |     Extended payload length continued, if payload len == 127  | + - - - - - - - - - - - - - - - +-------------------------------+ |                               |Masking-key, if MASK set to 1  | +-------------------------------+-------------------------------+ | Masking-key (continued)       |          Payload Data         | +-------------------------------- - - - - - - - - - - - - - - + :                     Payload Data continued ...                : + - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - + |                     Payload Data (continued)                  | +---------------------------------------------------------------+
 
     const ws_frames = @import("websocket_frames.zig");
 
-    // ============================================================================
-    // encodeFrame tests
-    // ============================================================================
+    // ============================================================================ encodeFrame tests ============================================================================
 
     test "encodeFrame: small text payload (no mask, server->client)" {
-        // Frame for "hi" (2 bytes) from server to client (unmasked).
-        // RFC 6455 §5.1: "A client MUST mask all frames that it sends to the server."
-        // §5.3: "The server MUST NOT mask any frames that it sends to the client."
+        // Frame for "hi" (2 bytes) from server to client (unmasked). RFC 6455 §5.1: "A client MUST mask all frames that it sends to the server." §5.3: "The server MUST NOT mask any frames that it sends to the client."
         const frame = try ws_frames.encodeFrame(testing.allocator, .{
             .opcode = .text,
             .payload = "hi",
@@ -442,14 +310,10 @@ const websocket_frames_tests = struct {
         try testing.expectEqual(@as(u8, 0x00), frame[1]);
     }
 
-    // ============================================================================
-    // parseFrame tests
-    // ============================================================================
+    // ============================================================================ parseFrame tests ============================================================================
 
     test "parseFrame: small text frame from client (masked)" {
-        // Client MUST mask. This is a frame for "hi" with a 4-byte mask key
-        // 0x00 0x00 0x00 0x00 (zeros — common in test fixtures).
-        // Masked bytes: 'h' XOR 0 = 'h', 'i' XOR 0 = 'i'.
+        // Client MUST mask. This is a frame for "hi" with a 4-byte mask key 0x00 0x00 0x00 0x00 (zeros — common in test fixtures). Masked bytes: 'h' XOR 0 = 'h', 'i' XOR 0 = 'i'.
         const wire = [_]u8{
             0x81, // FIN=1, opcode=0x1 (text)
             0x82, // MASK=1, payload_len=2
@@ -467,9 +331,7 @@ const websocket_frames_tests = struct {
     }
 
     test "parseFrame: empty ping frame" {
-        // A ping frame from the client MUST be masked. We use a 4-byte zero
-        // mask key here so the wire matches the simple "no payload" pattern.
-        // Even with payload_len=0, the parser still expects 4 mask-key bytes.
+        // A ping frame from the client MUST be masked. We use a 4-byte zero mask key here so the wire matches the simple "no payload" pattern. Even with payload_len=0, the parser still expects 4 mask-key bytes.
         const wire = [_]u8{
             0x89, // FIN=1, opcode=0x9 (ping)
             0x80, // MASK=1, payload_len=0
@@ -506,8 +368,7 @@ const websocket_frames_tests = struct {
     }
 
     test "parseFrame: unmasked frame from server is rejected (RFC 6455 §5.1)" {
-        // "A client MUST mask all frames that it sends to the server."
-        // The parser (running server-side) MUST reject unmasked frames.
+        // "A client MUST mask all frames that it sends to the server." The parser (running server-side) MUST reject unmasked frames.
         const wire = [_]u8{
             0x81, // FIN=1, opcode=0x1 (text)
             0x02, // MASK=0, payload_len=2 — INVALID per RFC 6455 §5.1
@@ -530,10 +391,7 @@ const websocket_frames_tests = struct {
     }
 
     test "parseFrame: masking key is XORed with payload bytes" {
-        // A small text frame ("hi") masked with key 0x11 0x22 0x33 0x44:
-        //   'h' (0x68) XOR 0x11 = 0x79
-        //   'i' (0x69) XOR 0x22 = 0x4b
-        // So the wire bytes are [0x79, 0x4B] after the mask key.
+        // A small text frame ("hi") masked with key 0x11 0x22 0x33 0x44: 'h' (0x68) XOR 0x11 = 0x79 'i' (0x69) XOR 0x22 = 0x4b So the wire bytes are [0x79, 0x4B] after the mask key.
         const wire = [_]u8{
             0x81, 0x82, 0x11, 0x22, 0x33, 0x44, 0x79, 0x4b,
         };
@@ -545,14 +403,10 @@ const websocket_frames_tests = struct {
         try testing.expectEqualSlices(u8, "hi", frame.payload);
     }
 
-    // ============================================================================
-    // decodeClosePayload tests
-    // ============================================================================
+    // ============================================================================ decodeClosePayload tests ============================================================================
 
     test "decodeClosePayload: extracts status code and optional reason" {
-        // RFC 6455 §5.5.1: close frame MAY include a 2-byte status code followed
-        // by a UTF-8 reason. This is OPTIONAL — a close frame with no payload is
-        // equivalent to status 1000 (Normal Closure).
+        // RFC 6455 §5.5.1: close frame MAY include a 2-byte status code followed by a UTF-8 reason. This is OPTIONAL — a close frame with no payload is equivalent to status 1000 (Normal Closure).
         const payload = "\x03\xe8" ++ "goodbye"; // 1000 = normal closure
         const info = try ws_frames.decodeClosePayload(payload);
         try testing.expectEqual(@as(u16, 1000), info.code);
@@ -565,9 +419,7 @@ const websocket_frames_tests = struct {
         try testing.expectEqualStrings("", info.reason);
     }
 
-    // ============================================================================
-    // generateMaskKey tests
-    // ============================================================================
+    // ============================================================================ generateMaskKey tests ============================================================================
 
     test "generateMaskKey: returns 4 random bytes" {
         const k1 = ws_frames.generateMaskKey();
@@ -583,9 +435,7 @@ const websocket_frames_tests = struct {
         try testing.expect(!std.mem.eql(u8, &k1, &k2));
     }
 
-    // ============================================================================
-    // mask / unmask tests
-    // ============================================================================
+    // ============================================================================ mask / unmask tests ============================================================================
 
     test "mask: XORs payload with 4-byte rotating key" {
         const payload = "Hello, World!"; // 13 bytes

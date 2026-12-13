@@ -1,17 +1,4 @@
-//! h2c server glue: socket loop + dispatch onto the existing router.
-//!
-//! This file is the bridge between the protocol driver (`connection.zig`, which
-//! knows nothing about sockets or routes) and the HTTP/1.1 server
-//! (`../http_server.zig`, which owns the router, CORS/security gates and the
-//! per-request arena).
-//!
-//! Dispatch is deliberately a *parallel* implementation of the h1 path in
-//! `http_server.zig:handle` rather than a refactor of it: the h1 path interleaves
-//! `sendToClient` calls with its dispatch decisions, so extracting a shared
-//! dispatcher would have touched the hot path this change is not allowed to
-//! disturb. The shared building blocks (`security.*`, `router.matchRoute`,
-//! `http_parser.parseRequest/notFound`) are reused verbatim, so behaviour stays
-//! aligned; see docs/http2.md for the follow-up that unifies them.
+//! h2c server glue: socket loop + dispatch onto the existing router. This file is the bridge between the protocol driver (`connection.zig`, which knows nothing about sockets or routes) and the HTTP/1.1 server (`../http_server.zig`, which owns the router, CORS/security gates and the per-request arena). Dispatch is deliberately a *parallel* implementation of the h1 path in `http_server.zig:handle` rather than a refactor of it: the h1 path interleaves `sendToClient` calls with its dispatch decisions, so extracting a shared dispatcher would have touched the hot path this change is not allowed to disturb. The shared building blocks (`security.*`, `router.matchRoute`, `http_parser.parseRequest/notFound`) are reused verbatim, so behaviour stays aligned; see docs/http2.md for the follow-up that unifies them.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -29,13 +16,10 @@ const security = @import("../security.zig");
 
 pub const Options = connection.Options;
 
-/// Largest single read from the socket. 16 KiB matches the default maximum frame
-/// size, so a full DATA frame usually arrives in one read.
+/// Largest single read from the socket. 16 KiB matches the default maximum frame size, so a full DATA frame usually arrives in one read.
 const read_chunk = 16 * 1024;
 
-/// Serve one HTTP/2 connection over `conn` — a plaintext socket (h2c, chosen by
-/// the connection-preface sniff) or a TLS connection whose ALPN negotiated `h2`
-/// (chosen after the handshake, which is how browsers get HTTP/2 at all).
+/// Serve one HTTP/2 connection over `conn` — a plaintext socket (h2c, chosen by the connection-preface sniff) or a TLS connection whose ALPN negotiated `h2` (chosen after the handshake, which is how browsers get HTTP/2 at all).
 pub fn serveConnection(
     server: *http_server.GinwaServer,
     conn: stream_mod.Stream,
@@ -99,9 +83,7 @@ fn dispatch(
     status: *u16,
     body: *[]const u8,
 ) !void {
-    // Reuse the h1 parser by synthesizing a request line + headers. That keeps
-    // query-string decoding, `params` plumbing, cookie/session extraction and
-    // Content-Length handling byte-for-byte identical across both codecs.
+    // Reuse the h1 parser by synthesizing a request line + headers. That keeps query-string decoding, `params` plumbing, cookie/session extraction and Content-Length handling byte-for-byte identical across both codecs.
     var raw: std.ArrayList(u8) = .empty;
     defer raw.deinit(alloc);
     try raw.appendSlice(alloc, req.method);
@@ -115,7 +97,7 @@ fn dispatch(
         try raw.appendSlice(alloc, "\r\n");
     }
     var cl_buf: [24]u8 = undefined;
-    const cl = std.fmt.bufPrint(&cl_buf, "content-length: {d}\r\n\r\n", .{req.body.len}) catch unreachable;
+    const cl = std.fmt.bufPrint(&cl_buf, "content-length: {d}\r\n\r\n", .{req.body.len}) catch @panic("content-length buffer too small");
     try raw.appendSlice(alloc, cl);
     try raw.appendSlice(alloc, req.body);
 
@@ -139,8 +121,7 @@ fn dispatch(
         return toResponse(alloc, server, &hreq, &page, pairs, status, body);
     }
 
-    // CORS preflight is browser-driven and h2 clients do not send it, but keep
-    // the behaviour aligned with h1 if one ever does.
+    // CORS preflight is browser-driven and h2 clients do not send it, but keep the behaviour aligned with h1 if one ever does.
     if (server.cors.enabled and std.mem.eql(u8, hreq.method, "OPTIONS")) {
         var preflight = security.buildPreflightResponse(alloc, &hreq, server.cors) catch return error.OutOfMemory;
         try applyCors(server, &hreq, &preflight);
@@ -154,8 +135,7 @@ fn dispatch(
     };
 
     const result = server.router.matchRoute(hreq.method, hreq.path, &hreq, http_ctx) orelse {
-        // Route miss. The static-dir fallback is fd/h1-shaped, so h2 clients get
-        // the same 404 the h1 path would produce for an unknown API route.
+        // Route miss. The static-dir fallback is fd/h1-shaped, so h2 clients get the same 404 the h1 path would produce for an unknown API route.
         return notFound(alloc, status, body);
     };
 
@@ -190,9 +170,7 @@ fn dispatch(
             applySecurityHeaders(server, &final_res);
             return toResponse(alloc, server, &hreq, &final_res, pairs, status, body);
         },
-        // Streaming transports are HTTP/1.1-only in phase 1 — a browser still
-        // uses the h1 connection for them, and an h2 client gets an explicit
-        // answer instead of a hang (see docs/http2.md).
+        // Streaming transports are HTTP/1.1-only in phase 1 — a browser still uses the h1 connection for them, and an h2 client gets an explicit answer instead of a hang (see docs/http2.md).
         .sse, .websocket => {
             status.* = 501;
             pairs.clearRetainingCapacity();
@@ -208,8 +186,7 @@ fn notFound(alloc: std.mem.Allocator, status: *u16, body: *[]const u8) !void {
     body.* = res.body;
 }
 
-/// CORS response headers, mirroring `GinwaServer.applyCORSResponse` (which is not
-/// public) by calling the same `security` helper it wraps.
+/// CORS response headers, mirroring `GinwaServer.applyCORSResponse` (which is not public) by calling the same `security` helper it wraps.
 fn applyCors(server: *http_server.GinwaServer, req: *const http_parser.HttpRequest, resp: *http_parser.HttpResponse) !void {
     return security.applyCORSResponse(resp, req, server.cors);
 }
@@ -252,8 +229,7 @@ fn hasPair(pairs: []const hpack.Pair, name: []const u8) bool {
     return false;
 }
 
-/// Server-level security headers (CSP etc.). Wraps the same `security` helper the
-/// h1 path uses via `GinwaServer.applySecurityHeadersTo`.
+/// Server-level security headers (CSP etc.). Wraps the same `security` helper the h1 path uses via `GinwaServer.applySecurityHeadersTo`.
 fn applySecurityHeaders(server: *http_server.GinwaServer, resp: *http_parser.HttpResponse) void {
     security.applySecurityHeadersWith(resp, server.security_headers);
 }
@@ -304,13 +280,7 @@ fn recvFromSock(fd: i32, buf: []u8, len: usize) isize {
     return posix_socket.read(fd, buf.ptr, len);
 }
 
-// ============================================================================
-// Tests — moved here from `server_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = server_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `server_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = server_tests; }` below pulls them into the run. ============================================================================
 
 const server_tests = struct {
     const testing = std.testing;
@@ -320,8 +290,7 @@ const server_tests = struct {
 
     const test_helpers = @import("../test_helpers.zig");
 
-    /// A real `GinwaServer` (no listening socket) driven through a socketpair: this
-    /// is the end-to-end contract between the protocol driver and the router.
+    /// A real `GinwaServer` (no listening socket) driven through a socketpair: this is the end-to-end contract between the protocol driver and the router.
     fn healthHandler(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
         return res.withBody("ok");
     }
@@ -377,35 +346,23 @@ const server_tests = struct {
         return off;
     }
 
-    /// Everything a test needs: a server with the sample routes, a socketpair and a
-    /// request-building helper.
+    /// Everything a test needs: a server with the sample routes, a socketpair and a request-building helper.
     const Fixture = struct {
         /// Backing allocator for the fixture itself + the captured response bytes.
         alloc: std.mem.Allocator,
-        /// Mirrors production: the server and connection allocate from ONE arena that
-        /// is reclaimed when the connection ends (`http_server.zig` does the same per
-        /// connection), so per-request bookkeeping cannot leak.
+        /// Mirrors production: the server and connection allocate from ONE arena that is reclaimed when the connection ends (`http_server.zig` does the same per connection), so per-request bookkeeping cannot leak.
         arena: std.heap.ArenaAllocator,
         server: *http_server.GinwaServer,
         pair: [2]std.c.fd_t,
         client: i32,
         server_fd: i32,
-        /// Owned by the fixture: `run` returns a slice of this allocation, so the
-        /// tests must not free what they get back.
+        /// Owned by the fixture: `run` returns a slice of this allocation, so the tests must not free what they get back.
         last_out: []u8 = &.{},
 
         fn init(alloc: std.mem.Allocator) !*Fixture {
             const f = try alloc.create(Fixture);
             errdefer alloc.destroy(f);
-            // The arena must live INSIDE the heap-allocated fixture BEFORE any
-            // `.allocator()` handle is taken from it. Taking `.allocator()` from a
-            // stack local and then copying the ArenaAllocator into the struct leaves
-            // every handle pointing at the dead stack slot (`Allocator.ptr` is the
-            // address of the arena itself), so later allocations/frees read garbage.
-            // That is exactly what crashed the macOS CI: `ws_manager.destroy()` freed
-            // through a stale arena and hit `ArenaAllocator.free`'s
-            // `loadFirstNode().?` with an empty node list. Linux only passed because
-            // the stale stack bytes happened to survive.
+            // The arena must live INSIDE the heap-allocated fixture BEFORE any `.allocator()` handle is taken from it. Taking `.allocator()` from a stack local and then copying the ArenaAllocator into the struct leaves every handle pointing at the dead stack slot (`Allocator.ptr` is the address of the arena itself), so later allocations/frees read garbage. That is exactly what crashed the macOS CI: `ws_manager.destroy()` freed through a stale arena and hit `ArenaAllocator.free`'s `loadFirstNode().?` with an empty node list. Linux only passed because the stale stack bytes happened to survive.
             f.* = .{
                 .alloc = alloc,
                 .arena = std.heap.ArenaAllocator.init(alloc),
@@ -437,8 +394,7 @@ const server_tests = struct {
             self.alloc.destroy(self);
         }
 
-        /// Send the preface + SETTINGS + a GET, then run the server loop to
-        /// completion (the peer closes its end, so the loop returns on EOF).
+        /// Send the preface + SETTINGS + a GET, then run the server loop to completion (the peer closes its end, so the loop returns on EOF).
         fn run(self: *Fixture, request: []const u8) ![]u8 {
             var inbound: std.ArrayList(u8) = .empty;
             defer inbound.deinit(self.alloc);
@@ -455,8 +411,7 @@ const server_tests = struct {
             // Close the client's write side so the server loop sees EOF and returns.
             shutdownWrite(self.client);
             try server_h2.serveConnection(self.server, .{ .plain = self.server_fd }, self.arena.allocator(), "", .{});
-            // ...then shut OUR write side down so the client's read sees EOF instead
-            // of blocking until the fixture is destroyed.
+            // ...then shut OUR write side down so the client's read sees EOF instead of blocking until the fixture is destroyed.
             shutdownWrite(self.server_fd);
 
             if (self.last_out.len > 0) self.alloc.free(self.last_out);
@@ -530,15 +485,7 @@ const server_tests = struct {
     }
 
     test "fixture: stored allocators point at the fixture's OWN arena, not a stack copy" {
-        // Regression for the macOS CI crash (5 h2 server tests, signal ABRT in
-        // `ArenaAllocator.free`): taking `.allocator()` from a stack local and THEN
-        // copying the ArenaAllocator into the fixture left every allocator inside the
-        // server pointing at a dead stack frame. Later frees (`ws_manager.destroy()`)
-        // then read garbage and hit `loadFirstNode().?` with an empty node list.
-        //
-        // Asserting the POINTER IDENTITY makes this deterministic on every platform —
-        // the old code only worked by accident (stale stack bytes happening to
-        // survive), so the Linux run was green while macOS aborted.
+        // Regression for the macOS CI crash (5 h2 server tests, signal ABRT in `ArenaAllocator.free`): taking `.allocator()` from a stack local and THEN copying the ArenaAllocator into the fixture left every allocator inside the server pointing at a dead stack frame. Later frees (`ws_manager.destroy()`) then read garbage and hit `loadFirstNode().?` with an empty node list. Asserting the POINTER IDENTITY makes this deterministic on every platform — the old code only worked by accident (stale stack bytes happening to survive), so the Linux run was green while macOS aborted.
         const f = try Fixture.init(testing.allocator);
         defer f.deinit();
 

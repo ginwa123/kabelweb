@@ -1,19 +1,4 @@
-//! Non-blocking socket helpers for the event-loop reactor.
-//!
-//! The threaded server (`http_server.zig:listen`) uses blocking `accept` +
-//! one thread per connection. The reactor (`event_loop.zig`) needs every fd
-//! non-blocking plus a small readiness vocabulary.
-//!
-//! Cross-platform:
-//!   - POSIX: `fcntl(O_NONBLOCK)` + `poll(2)` + `socketpair(2)`.
-//!   - Windows: Winsock `ioctlsocket(FIONBIO)` + `WSAPoll` + TCP-loopback
-//!     pair (Winsock has no `socketpair`; same approach as
-//!     `test_helpers.zig:createSocketPair`). `ws2_32` import libs ship
-//!     with Zig, so no extra link step is needed.
-//!
-//! Out of scope (still `error.Unsupported`): `bindReusePort` on Windows —
-//! Windows has no `SO_REUSEPORT` equivalent, so `loop_count > 1` stays
-//! POSIX-only and `listenEventLoop` fails fast there.
+//! Non-blocking socket helpers for the event-loop reactor. The threaded server (`http_server.zig:listen`) uses blocking `accept` + one thread per connection. The reactor (`event_loop.zig`) needs every fd non-blocking plus a small readiness vocabulary. Cross-platform: - POSIX: `fcntl(O_NONBLOCK)` + `poll(2)` + `socketpair(2)`. - Windows: Winsock `ioctlsocket(FIONBIO)` + `WSAPoll` + TCP-loopback pair (Winsock has no `socketpair`; same approach as `test_helpers.zig:createSocketPair`). `ws2_32` import libs ship with Zig, so no extra link step is needed. Out of scope (still `error.Unsupported`): `bindReusePort` on Windows — Windows has no `SO_REUSEPORT` equivalent, so `loop_count > 1` stays POSIX-only and `listenEventLoop` fails fast there.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -21,9 +6,7 @@ const posix = std.posix;
 
 pub const is_windows = builtin.os.tag == .windows;
 
-/// Platform socket-readiness mask bits. Same names everywhere; values are
-/// per-OS (`poll(2)` on POSIX, `WSAPoll` on Windows) so `event_loop.zig`
-/// never branches.
+/// Platform socket-readiness mask bits. Same names everywhere; values are per-OS (`poll(2)` on POSIX, `WSAPoll` on Windows) so `event_loop.zig` never branches.
 pub const POLL = if (is_windows) struct {
     pub const IN: i16 = 0x0100; // POLLRDNORM
     pub const PRI: i16 = 0x0400; // POLLPRI
@@ -40,19 +23,14 @@ pub const POLL = if (is_windows) struct {
     pub const NVAL: i16 = 0x020;
 };
 
-/// One polled fd. Identical layout to `posix.pollfd` on POSIX
-/// (`extern struct { fd: i32, events: i16, revents: i16 }`), so the POSIX
-/// path reinterprets the slice directly; the Windows path translates into
-/// `WSAPOLLFD` per call (Winsock's `fd` is pointer-sized).
+/// One polled fd. Identical layout to `posix.pollfd` on POSIX (`extern struct { fd: i32, events: i16, revents: i16 }`), so the POSIX path reinterprets the slice directly; the Windows path translates into `WSAPOLLFD` per call (Winsock's `fd` is pointer-sized).
 pub const PollFd = extern struct {
     fd: i32,
     events: i16,
     revents: i16,
 };
 
-/// Winsock 2 externs. Same declaration style as `http_server.zig` and
-/// `test_helpers.zig` (production fds stay `i32` SOCKET values; only the
-/// `WSAPOLLFD.fd` field widens to `usize` per the Winsock ABI).
+/// Winsock 2 externs. Same declaration style as `http_server.zig` and `test_helpers.zig` (production fds stay `i32` SOCKET values; only the `WSAPOLLFD.fd` field widens to `usize` per the Winsock ABI).
 const winsock = if (is_windows) struct {
     extern "ws2_32" fn WSAStartup(wVersionRequested: c_ushort, wsaData: *WSADATA) callconv(.c) c_int;
     extern "ws2_32" fn WSAGetLastError() callconv(.c) c_int;
@@ -84,33 +62,22 @@ const winsock = if (is_windows) struct {
     const WSAECONNABORTED: c_int = 10053;
     const WSAESHUTDOWN: c_int = 10058;
     const WSAENOTCONN: c_int = 10057;
-    /// "Socket operation on non-socket" — what `WSAPoll` reports for the WHOLE
-    /// call when one handle in the array has been closed. POSIX `poll(2)` has
-    /// no equivalent: it reports `POLLNVAL` on that slot and keeps going.
+    /// "Socket operation on non-socket" — what `WSAPoll` reports for the WHOLE call when one handle in the array has been closed. POSIX `poll(2)` has no equivalent: it reports `POLLNVAL` on that slot and keeps going.
     const WSAENOTSOCK: c_int = 10038;
 
     const FIONBIO: c_long = @bitCast(@as(u32, 0x8004667E));
-    /// `ioctlsocket` "bytes available" (read-only). Used only as a handle
-    /// liveness probe — see `isLive`.
+    /// `ioctlsocket` "bytes available" (read-only). Used only as a handle liveness probe — see `isLive`.
     const FIONREAD: c_long = @bitCast(@as(u32, 0x4004667F));
     const SOCKET_ERROR: c_int = -1;
 
-    /// True when `sockfd` is still a live socket handle.
-    ///
-    /// Needed because `WSAPoll` fails the WHOLE call when any handle in the
-    /// array is invalid, whereas POSIX `poll(2)` marks just that slot
-    /// `POLLNVAL` — so before retrying a failed poll we must find out which
-    /// slots died. `ioctlsocket(FIONREAD)` is read-only and cheap: a closed
-    /// SOCKET answers `SOCKET_ERROR`/`WSAENOTSOCK`, a live one answers 0.
+    /// True when `sockfd` is still a live socket handle. Needed because `WSAPoll` fails the WHOLE call when any handle in the array is invalid, whereas POSIX `poll(2)` marks just that slot `POLLNVAL` — so before retrying a failed poll we must find out which slots died. `ioctlsocket(FIONREAD)` is read-only and cheap: a closed SOCKET answers `SOCKET_ERROR`/`WSAENOTSOCK`, a live one answers 0.
     pub fn isLive(sockfd: c_int) bool {
         var avail: c_ulong = 0;
         return ioctlsocket(sockfd, FIONREAD, &avail) != SOCKET_ERROR;
     }
 } else struct {};
 
-/// Winsock must be started before any other winsock call. Ref-counted by
-/// the DLL, so calling once per helper is safe; guarded to pay the cost
-/// only on first use (same pattern as `test_helpers.zig`).
+/// Winsock must be started before any other winsock call. Ref-counted by the DLL, so calling once per helper is safe; guarded to pay the cost only on first use (same pattern as `test_helpers.zig`).
 var wsa_init_lock: std.atomic.Mutex = .unlocked;
 var wsa_initialized: bool = false;
 
@@ -125,18 +92,12 @@ fn ensureWsa() void {
     wsa_initialized = true;
 }
 
-/// Widen an `i32` SOCKET value to the pointer-sized Winsock `SOCKET`
-/// (`WSAPOLLFD.fd`). Bit-exact: Windows SOCKETs are small ints.
+/// Widen an `i32` SOCKET value to the pointer-sized Winsock `SOCKET` (`WSAPOLLFD.fd`). Bit-exact: Windows SOCKETs are small ints.
 fn socketToUsize(sock: i32) usize {
     return @as(usize, @bitCast(@as(isize, sock)));
 }
 
-/// Put `fd` into non-blocking mode.
-///
-///   - Linux: raw `std.os.linux.fcntl` syscall (Zig 0.16's `std.posix`
-///     has no fcntl wrapper; same as `sse_manager.zig:setFdNonBlocking`).
-///   - macOS/BSD: variadic libc `fcntl` via `std.c.fcntl`.
-///   - Windows: `ioctlsocket(FIONBIO)`.
+/// Put `fd` into non-blocking mode. - Linux: raw `std.os.linux.fcntl` syscall (Zig 0.16's `std.posix` has no fcntl wrapper; same as `sse_manager.zig:setFdNonBlocking`). - macOS/BSD: variadic libc `fcntl` via `std.c.fcntl`. - Windows: `ioctlsocket(FIONBIO)`.
 pub fn setNonBlocking(fd: i32) !void {
     if (comptime is_windows) {
         ensureWsa();
@@ -147,13 +108,7 @@ pub fn setNonBlocking(fd: i32) !void {
     }
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
-    // O_NONBLOCK differs per OS (this is why the flag lives in each
-    // branch, not in one shared constant):
-    //   - Linux: 0o4000 (0x800). macOS/BSD: 0x0004.
-    // Using Linux's value on macOS is silently masked off by the kernel,
-    // leaving the fd BLOCKING — the loop then parks forever in accept()
-    // and CI hangs until the 30-minute timeout. F_GETFL/F_SETFL are 3/4
-    // on both, so only this constant branches.
+    // O_NONBLOCK differs per OS (this is why the flag lives in each branch, not in one shared constant): - Linux: 0o4000 (0x800). macOS/BSD: 0x0004. Using Linux's value on macOS is silently masked off by the kernel, leaving the fd BLOCKING — the loop then parks forever in accept() and CI hangs until the 30-minute timeout. F_GETFL/F_SETFL are 3/4 on both, so only this constant branches.
     if (comptime builtin.os.tag == .linux) {
         const O_NONBLOCK: usize = 0o4000;
         const getfl_rc = std.os.linux.fcntl(fd, F_GETFL, 0);
@@ -170,11 +125,7 @@ pub fn setNonBlocking(fd: i32) !void {
     if (c.fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return error.FcntlFailed;
 }
 
-/// Restore blocking mode (clear O_NONBLOCK).
-///
-/// Used by hijack runners: the loop hands them a non-blocking fd, but the
-/// blocking managers (SSE/WS/H2/static/TLS serving) need blocking I/O.
-/// Best-effort errors: callers close the fd and drop on failure.
+/// Restore blocking mode (clear O_NONBLOCK). Used by hijack runners: the loop hands them a non-blocking fd, but the blocking managers (SSE/WS/H2/static/TLS serving) need blocking I/O. Best-effort errors: callers close the fd and drop on failure.
 pub fn setBlocking(fd: i32) !void {
     if (comptime is_windows) {
         ensureWsa();
@@ -185,8 +136,7 @@ pub fn setBlocking(fd: i32) !void {
     }
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
-    // Inverse of setNonBlocking: keep every flag except O_NONBLOCK.
-    // O_NONBLOCK is 0o4000 on Linux, 0x0004 on macOS/BSD (see above).
+    // Inverse of setNonBlocking: keep every flag except O_NONBLOCK. O_NONBLOCK is 0o4000 on Linux, 0x0004 on macOS/BSD (see above).
     if (comptime builtin.os.tag == .linux) {
         const O_NONBLOCK: usize = 0o4000;
         const getfl_rc = std.os.linux.fcntl(fd, F_GETFL, 0);
@@ -203,12 +153,7 @@ pub fn setBlocking(fd: i32) !void {
     if (c.fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0) return error.FcntlFailed;
 }
 
-/// TCP tuning for freshly-accepted client sockets: keepalive (10s idle,
-/// 5s interval, 3 probes → ~25s dead-conn detection) + TCP_NODELAY.
-///
-/// Moved here from `GinwaServer.acceptClient` when the threaded `listen()`
-/// was deleted — the loop's `acceptDrain` is now the only accept path.
-/// Best-effort: failures are ignored (application heartbeats still work).
+/// TCP tuning for freshly-accepted client sockets: keepalive (10s idle, 5s interval, 3 probes → ~25s dead-conn detection) + TCP_NODELAY. Moved here from `GinwaServer.acceptClient` when the threaded `listen()` was deleted — the loop's `acceptDrain` is now the only accept path. Best-effort: failures are ignored (application heartbeats still work).
 pub fn applyTcpTuning(fd: i32) void {
     const on: c_int = 1;
     const keepidle: c_int = 10;
@@ -223,21 +168,17 @@ pub fn applyTcpTuning(fd: i32) void {
         return;
     }
     posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.KEEPALIVE, std.mem.asBytes(&on)) catch {};
-    // `TCP.KEEPIDLE` is Linux-only; on macOS the KEEPALIVE option doubles
-    // as the idle timer. Gate on the DECL (not os.tag): the cross-compile
-    // build graph compiles this file for several targets at once.
+    // `TCP.KEEPIDLE` is Linux-only; on macOS the KEEPALIVE option doubles as the idle timer. Gate on the DECL (not os.tag): the cross-compile build graph compiles this file for several targets at once.
     if (@hasDecl(std.c.TCP, "KEEPIDLE")) {
         posix.setsockopt(fd, posix.IPPROTO.TCP, std.c.TCP.KEEPIDLE, std.mem.asBytes(&keepidle)) catch {};
     }
     posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPINTVL, std.mem.asBytes(&keepintvl)) catch {};
     posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.KEEPCNT, std.mem.asBytes(&keepcnt)) catch {};
-    // Disable Nagle: small JSON responses would otherwise wait ~40ms for
-    // ACK coalescing on keep-alive connections.
+    // Disable Nagle: small JSON responses would otherwise wait ~40ms for ACK coalescing on keep-alive connections.
     posix.setsockopt(fd, posix.IPPROTO.TCP, posix.TCP.NODELAY, std.mem.asBytes(&on)) catch {};
 }
 
-/// Close a socket fd. `closesocket` on Windows, `close(2)` elsewhere
-/// (libc `close` does not release Winsock SOCKETs).
+/// Close a socket fd. `closesocket` on Windows, `close(2)` elsewhere (libc `close` does not release Winsock SOCKETs).
 pub fn closeSocket(fd: i32) void {
     if (comptime is_windows) {
         ensureWsa();
@@ -247,20 +188,7 @@ pub fn closeSocket(fd: i32) void {
     }
 }
 
-/// Actively shut a connected socket down in BOTH directions.
-///
-/// Used at teardown to unblock a worker thread parked in a blocking
-/// `read()` on a hijacked connection (SSE/WS/H2/TLS): `shutdown(SHUT_RDWR)`
-/// makes that read return 0 (EOF) immediately on Linux, macOS and Winsock,
-/// so teardown can join the worker instead of waiting for the PEER to
-/// disconnect — which for an idle keep-alive/WS/H2 client may be never.
-///
-/// Deliberately NOT `closeSocket`: the worker still owns the fd and closes
-/// it on its way out. Closing here would free the fd number out from under
-/// the worker (a later `close`/`read` could then hit an unrelated fd), and
-/// per the note on `shutdownListenerFd` in http_server.zig, closing an fd
-/// from another thread does not reliably wake a blocked syscall anyway.
-/// Best-effort: an already-closed fd just returns an error that is ignored.
+/// Actively shut a connected socket down in BOTH directions. Used at teardown to unblock a worker thread parked in a blocking `read()` on a hijacked connection (SSE/WS/H2/TLS): `shutdown(SHUT_RDWR)` makes that read return 0 (EOF) immediately on Linux, macOS and Winsock, so teardown can join the worker instead of waiting for the PEER to disconnect — which for an idle keep-alive/WS/H2 client may be never. Deliberately NOT `closeSocket`: the worker still owns the fd and closes it on its way out. Closing here would free the fd number out from under the worker (a later `close`/`read` could then hit an unrelated fd), and per the note on `shutdownListenerFd` in http_server.zig, closing an fd from another thread does not reliably wake a blocked syscall anyway. Best-effort: an already-closed fd just returns an error that is ignored.
 pub fn shutdownSocket(fd: i32) void {
     // SHUT_RDWR = 2 (POSIX) / SD_BOTH = 2 (Winsock) — same literal on both.
     const SHUT_RDWR: c_int = 2;
@@ -277,12 +205,7 @@ pub fn isWouldBlock(err: anyerror) bool {
     return err == error.WouldBlock;
 }
 
-/// Accept one pending connection on a non-blocking listener.
-///
-/// Returns `error.WouldBlock` when the accept queue is drained (the normal
-/// "nothing left to accept this tick" signal — NOT a failure). The returned
-/// fd is left in whatever mode the listener has; callers that want
-/// non-blocking clients call `setNonBlocking` on it.
+/// Accept one pending connection on a non-blocking listener. Returns `error.WouldBlock` when the accept queue is drained (the normal "nothing left to accept this tick" signal — NOT a failure). The returned fd is left in whatever mode the listener has; callers that want non-blocking clients call `setNonBlocking` on it.
 pub fn acceptNonBlocking(listener_fd: i32) !i32 {
     if (comptime is_windows) {
         ensureWsa();
@@ -295,9 +218,7 @@ pub fn acceptNonBlocking(listener_fd: i32) !i32 {
         }
         return rc;
     }
-    // Raw accept(2): same call `http_server.zig:acceptClient` uses, but the
-    // listener is non-blocking so an empty queue fails with EAGAIN instead
-    // of parking the thread.
+    // Raw accept(2): same call `http_server.zig:acceptClient` uses, but the listener is non-blocking so an empty queue fails with EAGAIN instead of parking the thread.
     var addr: posix.sockaddr.in = undefined;
     var addr_len: posix.socklen_t = @sizeOf(posix.sockaddr.in);
     const rc = posix.system.accept(
@@ -316,10 +237,7 @@ pub fn acceptNonBlocking(listener_fd: i32) !i32 {
     return @intCast(rc);
 }
 
-/// Non-blocking recv. Returns:
-///   - `null` → would block (no data right now, retry when POLLIN fires)
-///   - `0`    → orderly EOF (peer sent FIN)
-///   - `n>0`  → bytes placed in `buf[0..n]`
+/// Non-blocking recv. Returns: - `null` → would block (no data right now, retry when POLLIN fires) - `0`    → orderly EOF (peer sent FIN) - `n>0`  → bytes placed in `buf[0..n]`
 pub fn recvNonBlocking(fd: i32, buf: []u8) !?usize {
     if (buf.len == 0) return @as(?usize, 0);
     if (comptime is_windows) {
@@ -349,9 +267,7 @@ pub fn recvNonBlocking(fd: i32, buf: []u8) !?usize {
     return @as(usize, @intCast(rc));
 }
 
-/// Non-blocking send. Returns bytes accepted by the kernel (may be short —
-/// caller advances its outbox offset). Returns `0` when the send buffer is
-/// full (retry when POLLOUT fires); never blocks.
+/// Non-blocking send. Returns bytes accepted by the kernel (may be short — caller advances its outbox offset). Returns `0` when the send buffer is full (retry when POLLOUT fires); never blocks.
 pub fn sendNonBlocking(fd: i32, bytes: []const u8) !usize {
     if (bytes.len == 0) return 0;
     if (comptime is_windows) {
@@ -381,15 +297,11 @@ pub fn sendNonBlocking(fd: i32, bytes: []const u8) !usize {
     return @as(usize, @intCast(rc));
 }
 
-/// One readiness wait over `fds`. Returns ready count.
-/// `timeout_ms < 0` blocks indefinitely, `0` returns immediately.
-/// (`std.posix.poll` already retries internally on EINTR.)
+/// One readiness wait over `fds`. Returns ready count. `timeout_ms < 0` blocks indefinitely, `0` returns immediately. (`std.posix.poll` already retries internally on EINTR.)
 pub fn pollOnce(fds: []PollFd, timeout_ms: i32) !usize {
     if (comptime is_windows) {
         ensureWsa();
-        // Translate into WSAPOLLFD (Winsock's fd is pointer-sized) and
-        // copy revents back. Stack temp; the caller already bounds the
-        // set (event_loop caps at 4098).
+        // Translate into WSAPOLLFD (Winsock's fd is pointer-sized) and copy revents back. Stack temp; the caller already bounds the set (event_loop caps at 4098).
         var wsafds: [4098]winsock.WSAPOLLFD = undefined;
         if (fds.len > wsafds.len) return error.TooManyFds;
         for (fds, 0..) |pfd, i| {
@@ -405,19 +317,7 @@ pub fn pollOnce(fds: []PollFd, timeout_ms: i32) !usize {
             timeout_ms,
         );
         if (rc == winsock.SOCKET_ERROR) {
-            // One dead handle fails the WHOLE call on Windows, where POSIX
-            // `poll(2)` would only mark that slot `POLLNVAL`. That difference
-            // is load-bearing here: `GinwaServer.shutdown()` deliberately does
-            // `shutdown(listener)` + `close(listener)` from another thread in
-            // order to break this loop (see `serveSingleLoop`), so the listener
-            // slot goes invalid while the loop is waiting in this very call.
-            // POSIX turns that into POLLNVAL, which `run` reads as "listener
-            // died" and breaks cleanly; Windows turned it into
-            // `error.PollFailed` and killed the loop thread instead.
-            //
-            // Restore parity: give the dead handles `POLLNVAL`, drop them from
-            // the set and retry once with what is left. Every other failure is
-            // still reported as before.
+            // One dead handle fails the WHOLE call on Windows, where POSIX `poll(2)` would only mark that slot `POLLNVAL`. That difference is load-bearing here: `GinwaServer.shutdown()` deliberately does `shutdown(listener)` + `close(listener)` from another thread in order to break this loop (see `serveSingleLoop`), so the listener slot goes invalid while the loop is waiting in this very call. POSIX turns that into POLLNVAL, which `run` reads as "listener died" and breaks cleanly; Windows turned it into `error.PollFailed` and killed the loop thread instead. Restore parity: give the dead handles `POLLNVAL`, drop them from the set and retry once with what is left. Every other failure is still reported as before.
             if (winsock.WSAGetLastError() != winsock.WSAENOTSOCK) return error.PollFailed;
             var slot_of: [4098]u32 = undefined;
             var live: usize = 0;
@@ -466,12 +366,7 @@ pub fn isErrorHungup(revents: i16) bool {
     return (revents & (POLL.ERR | POLL.HUP | POLL.NVAL)) != 0;
 }
 
-/// A connected socket pair for intra-process wakeups (the pool-mode wake
-/// channel). POSIX: `socketpair(AF_UNIX)`. Windows: TCP loopback on
-/// 127.0.0.1 (Winsock has no `socketpair`; same approach as
-/// `test_helpers.zig:createSocketPair`, but returning raw `i32` SOCKETs).
-/// Returns `{ .read, .write }` — both ends are bidirectional; by
-/// convention the loop polls `read` and workers write `write`.
+/// A connected socket pair for intra-process wakeups (the pool-mode wake channel). POSIX: `socketpair(AF_UNIX)`. Windows: TCP loopback on 127.0.0.1 (Winsock has no `socketpair`; same approach as `test_helpers.zig:createSocketPair`, but returning raw `i32` SOCKETs). Returns `{ .read, .write }` — both ends are bidirectional; by convention the loop polls `read` and workers write `write`.
 pub fn socketPair() !struct { read: i32, write: i32 } {
     if (comptime is_windows) {
         ensureWsa();
@@ -483,9 +378,7 @@ pub fn socketPair() !struct { read: i32, write: i32 } {
         if (server_raw < 0) return error.SocketPairFailed;
         errdefer _ = winsock.closesocket(server_raw);
 
-        // sockaddr_in for 127.0.0.1:0 (port 0 = OS picks). Layout matches
-        // Winsock's sockaddr_in; 127.0.0.1 in LE-u32 form is 0x0100007f
-        // (same value `Address.parseHostLe` produces).
+        // sockaddr_in for 127.0.0.1:0 (port 0 = OS picks). Layout matches Winsock's sockaddr_in; 127.0.0.1 in LE-u32 form is 0x0100007f (same value `Address.parseHostLe` produces).
         var addr: std.c.sockaddr.in = .{
             .family = std.c.AF.INET,
             .port = 0,
@@ -537,16 +430,7 @@ pub fn socketPair() !struct { read: i32, write: i32 } {
     return .{ .read = read, .write = write };
 }
 
-/// Bind + listen a REUSEPORT listener on `host_le:port` (multi-loop).
-///
-/// Each loop thread calls this with the SAME ip:port; the kernel
-/// load-balances accepts across them (Linux `SO_REUSEPORT`, same option
-/// on macOS/BSD). `host_le` is the little-endian u32 layout from
-/// `http_server.Address.parseHostLe` (e.g. 127.0.0.1 → 0x0100007f).
-/// The returned fd is blocking; the loop sets non-blocking on entry.
-///
-/// POSIX-only: Windows has no `SO_REUSEPORT` equivalent, so multi-loop
-/// stays POSIX and this returns `error.Unsupported` there.
+/// Bind + listen a REUSEPORT listener on `host_le:port` (multi-loop). Each loop thread calls this with the SAME ip:port; the kernel load-balances accepts across them (Linux `SO_REUSEPORT`, same option on macOS/BSD). `host_le` is the little-endian u32 layout from `http_server.Address.parseHostLe` (e.g. 127.0.0.1 → 0x0100007f). The returned fd is blocking; the loop sets non-blocking on entry. POSIX-only: Windows has no `SO_REUSEPORT` equivalent, so multi-loop stays POSIX and this returns `error.Unsupported` there.
 pub fn bindReusePort(host_le: u32, port: u16) !i32 {
     if (comptime is_windows) return error.Unsupported;
     const sys = posix.system;
@@ -562,9 +446,7 @@ pub fn bindReusePort(host_le: u32, port: u16) !i32 {
         @intCast(posix.SO.REUSEADDR),
         std.mem.asBytes(&opt),
     ) catch return error.SetSockOptFailed;
-    // SO_REUSEPORT: 15 on Linux, 0x0200 on macOS/BSD. Not exposed via
-    // `posix.SO` on every target, so spell it per-OS like the fcntl
-    // constants above.
+    // SO_REUSEPORT: 15 on Linux, 0x0200 on macOS/BSD. Not exposed via `posix.SO` on every target, so spell it per-OS like the fcntl constants above.
     const SO_REUSEPORT: u32 = switch (builtin.os.tag) {
         .linux => 15,
         .macos, .freebsd, .openbsd, .netbsd, .dragonfly => 0x0200,

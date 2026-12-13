@@ -1,9 +1,4 @@
-//! GENERATED FILE — DO NOT EDIT BY HAND.
-//!
-//! RFC 7541 Appendix C conformance vectors. The encoded blocks are transcribed
-//! byte-for-byte from the RFC text; the expected header lists are the RFC's own
-//! "Decoded header list" tables, cross-checked against the reference `hpack`
-//! implementation by `tools/gen_hpack_tables.py`.
+//! GENERATED FILE — DO NOT EDIT BY HAND. RFC 7541 Appendix C conformance vectors. The encoded blocks are transcribed byte-for-byte from the RFC text; the expected header lists are the RFC's own "Decoded header list" tables, cross-checked against the reference `hpack` implementation by `tools/gen_hpack_tables.py`.
 
 pub const Pair = struct { name: []const u8, value: []const u8 };
 

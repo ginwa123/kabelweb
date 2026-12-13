@@ -1,33 +1,11 @@
-//! Peekable connection reader.
-//!
-//! The HTTP/1.1 request reader (`RequestBuffer.readFullRequest`) stops at the
-//! FIRST `\r\n\r\n` in the stream. The HTTP/2 connection preface
-//! (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) contains one at byte 14, so a server that
-//! parses h1 first would consume the preface plus whatever frames arrived in the
-//! same TCP segment, and hand them to `parseRequest` as a bogus request body —
-//! losing the first SETTINGS/HEADERS frames forever.
-//!
-//! This type exists to close that hole: read ONE chunk, look at it, and only then
-//! decide which codec owns the socket. The buffered bytes are never discarded —
-//! either the h2 driver receives them (`buffered`), or the h1 path seeds its
-//! `RequestBuffer` with them (`takeBuffered`).
-//!
-//! The reader is transport-agnostic: it reads through a `Stream` (a plain
-//! socket today, a TLS connection once the TLS layer registers its hooks), so
-//! the same one-read sniff and handoff serves both the h2c and the TLS path,
-//! and the server writes its response back on the very same stream
-//! (`stream()`).
+//! Peekable connection reader. The HTTP/1.1 request reader (`RequestBuffer.readFullRequest`) stops at the FIRST `\r\n\r\n` in the stream. The HTTP/2 connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) contains one at byte 14, so a server that parses h1 first would consume the preface plus whatever frames arrived in the same TCP segment, and hand them to `parseRequest` as a bogus request body — losing the first SETTINGS/HEADERS frames forever. This type exists to close that hole: read ONE chunk, look at it, and only then decide which codec owns the socket. The buffered bytes are never discarded — either the h2 driver receives them (`buffered`), or the h1 path seeds its `RequestBuffer` with them (`takeBuffered`). The reader is transport-agnostic: it reads through a `Stream` (a plain socket today, a TLS connection once the TLS layer registers its hooks), so the same one-read sniff and handoff serves both the h2c and the TLS path, and the server writes its response back on the very same stream (`stream()`).
 
 const std = @import("std");
 
-/// The transport the reader buffers from (`stream.zig`). Imported privately so
-/// this module's public surface stays exactly `init` / `initFd` / `stream` plus
-/// the pre-existing members; consumers that need to name the type import
-/// `stream.zig` directly.
+/// The transport the reader buffers from (`stream.zig`). Imported privately so this module's public surface stays exactly `init` / `initFd` / `stream` plus the pre-existing members; consumers that need to name the type import `stream.zig` directly.
 const Stream = @import("stream.zig").Stream;
 
-/// The h2 preface lives in the protocol constants module; importing it here keeps
-/// the sniff and the connection driver reading the same 24 bytes.
+/// The h2 preface lives in the protocol constants module; importing it here keeps the sniff and the connection driver reading the same 24 bytes.
 const constants = @import("http2/constants.zig");
 
 pub const Error = error{ RecvFailed, OutOfMemory };
@@ -38,13 +16,7 @@ pub const ConnectionReader = struct {
     buf: std.ArrayList(u8) = .empty,
     scratch: [4096]u8 = undefined,
 
-    /// New primary constructor: wrap any transport (`.{ .plain = fd }` for a
-    /// raw socket, `.{ .tls = conn }` for a TLS connection).
-    ///
-    /// NB: the parameter is named `conn`, not `stream` — Zig rejects a
-    /// parameter that shadows the sibling `stream()` method (declared below),
-    /// and the method name is the frozen part of this API. Positionally this
-    /// is `init(alloc, stream)` as documented.
+    /// New primary constructor: wrap any transport (`.{ .plain = fd }` for a raw socket, `.{ .tls = conn }` for a TLS connection). NB: the parameter is named `conn`, not `stream` — Zig rejects a parameter that shadows the sibling `stream()` method (declared below), and the method name is the frozen part of this API. Positionally this is `init(alloc, stream)` as documented.
     pub fn init(alloc: std.mem.Allocator, conn: Stream) ConnectionReader {
         return .{ .alloc = alloc, .conn = conn };
     }
@@ -54,9 +26,7 @@ pub const ConnectionReader = struct {
         return .{ .alloc = alloc, .conn = .{ .plain = fd } };
     }
 
-    /// The stream this reader wraps — the server needs it to write the
-    /// response (keeping reads and writes on the same transport, which TLS
-    /// requires).
+    /// The stream this reader wraps — the server needs it to write the response (keeping reads and writes on the same transport, which TLS requires).
     pub fn stream(self: *const ConnectionReader) Stream {
         return self.conn;
     }
@@ -70,9 +40,7 @@ pub const ConnectionReader = struct {
         return self.buf.items;
     }
 
-    /// Read once (up to 4 KiB) and return everything buffered so far. Returns an
-    /// empty slice at EOF, so callers can tell "closed" from "more to come" via
-    /// `buffered().len` on the previous call.
+    /// Read once (up to 4 KiB) and return everything buffered so far. Returns an empty slice at EOF, so callers can tell "closed" from "more to come" via `buffered().len` on the previous call.
     pub fn fillOnce(self: *ConnectionReader) Error![]const u8 {
         const n = self.conn.read(&self.scratch) catch return error.RecvFailed;
         if (n == 0) return self.buf.items;
@@ -80,8 +48,7 @@ pub const ConnectionReader = struct {
         return self.buf.items;
     }
 
-    /// Read until at least `want` bytes are buffered, or EOF / `max_rounds` is
-    /// reached. Used to complete the 24-byte preface before committing to h2.
+    /// Read until at least `want` bytes are buffered, or EOF / `max_rounds` is reached. Used to complete the 24-byte preface before committing to h2.
     pub fn fillAtLeast(self: *ConnectionReader, want: usize, max_rounds: usize) Error!void {
         var rounds: usize = 0;
         while (self.buf.items.len < want and rounds < max_rounds) : (rounds += 1) {
@@ -91,8 +58,7 @@ pub const ConnectionReader = struct {
         }
     }
 
-    /// Hand the buffered bytes to the caller and reset the buffer. Ownership
-    /// transfers to the caller (arena-allocated memory is reclaimed wholesale).
+    /// Hand the buffered bytes to the caller and reset the buffer. Ownership transfers to the caller (arena-allocated memory is reclaimed wholesale).
     pub fn takeBuffered(self: *ConnectionReader) ![]u8 {
         return self.buf.toOwnedSlice(self.alloc);
     }
@@ -108,15 +74,7 @@ pub const Kind = enum {
     h1,
 };
 
-/// Classify the first bytes of a connection.
-///
-/// The caller passes whatever a single `recv` returned, which is usually MORE
-/// than 24 bytes: a client that uses prior knowledge sends the preface and its
-/// SETTINGS frame back-to-back, and curl does exactly that. So the "is this a
-/// full preface" test must look at the first 24 bytes, not require the buffer to
-/// BE 24 bytes — getting this wrong silently downgrades every real h2 client to
-/// HTTP/1.1 (regression: caught by the socket-level functional probe, not by the
-/// driver unit tests).
+/// Classify the first bytes of a connection. The caller passes whatever a single `recv` returned, which is usually MORE than 24 bytes: a client that uses prior knowledge sends the preface and its SETTINGS frame back-to-back, and curl does exactly that. So the "is this a full preface" test must look at the first 24 bytes, not require the buffer to BE 24 bytes — getting this wrong silently downgrades every real h2 client to HTTP/1.1 (regression: caught by the socket-level functional probe, not by the driver unit tests).
 pub fn sniff(bytes: []const u8) Kind {
     if (bytes.len >= constants.preface_len) {
         return if (constants.isPreface(bytes)) .h2 else .h1;
@@ -125,13 +83,7 @@ pub fn sniff(bytes: []const u8) Kind {
     return if (constants.isPrefacePrefix(bytes)) .maybe_h2 else .h1;
 }
 
-// ============================================================================
-// Tests — moved here from `connection_reader_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = connection_reader_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `connection_reader_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = connection_reader_tests; }` below pulls them into the run. ============================================================================
 
 const connection_reader_tests = struct {
     const builtin = @import("builtin");
@@ -139,9 +91,7 @@ const connection_reader_tests = struct {
 
     const test_helpers = @import("test_helpers.zig");
 
-    /// Write every byte to a socketpair end. Windows needs `send` (its `SOCKET`s are
-    /// not indexed by the UCRT fd table, so `write()` fails there); POSIX uses
-    /// `write`.
+    /// Write every byte to a socketpair end. Windows needs `send` (its `SOCKET`s are not indexed by the UCRT fd table, so `write()` fails there); POSIX uses `write`.
     fn writeAll(fd: i32, bytes: []const u8) !void {
         var off: usize = 0;
         while (off < bytes.len) {
@@ -161,14 +111,9 @@ const connection_reader_tests = struct {
         }
     }
 
-    // The reader is deliberately thin (a buffer + a socket), so these tests drive it
-    // through a real socketpair rather than mocking the fd: the behaviour worth
-    // pinning is "what happens to bytes that arrive together with the preface".
+    // The reader is deliberately thin (a buffer + a socket), so these tests drive it through a real socketpair rather than mocking the fd: the behaviour worth pinning is "what happens to bytes that arrive together with the preface".
     test "sniff: preface plus frames in ONE segment is classified h2" {
-        // Regression: a prior-knowledge client (curl included) sends the 24-byte
-        // preface and its SETTINGS frame back-to-back, so the first read is usually
-        // LONGER than 24 bytes. Requiring an exact-length match silently downgraded
-        // every real h2 client to HTTP/1.1.
+        // Regression: a prior-knowledge client (curl included) sends the 24-byte preface and its SETTINGS frame back-to-back, so the first read is usually LONGER than 24 bytes. Requiring an exact-length match silently downgraded every real h2 client to HTTP/1.1.
         const preface = constants.PREFACE;
         const settings_frame = "\x00\x00\x00\x04\x00\x00\x00\x00\x00";
         try testing.expectEqual(Kind.h2, sniff(preface ++ settings_frame));
@@ -200,14 +145,12 @@ const connection_reader_tests = struct {
             "\x00\x00\x00\x04\x00\x00\x00\x00\x00"; // one empty SETTINGS frame
         try writeAll(peer, preface_and_settings);
 
-        // Construct through the new Stream-taking constructor (`.{ .plain = fd }`)
-        // rather than `initFd`, so the primary path is exercised too.
+        // Construct through the new Stream-taking constructor (`.{ .plain = fd }`) rather than `initFd`, so the primary path is exercised too.
         var reader = ConnectionReader.init(testing.allocator, .{ .plain = test_helpers.toI32(pair[1]) });
         defer reader.deinit();
         const got = try reader.fillOnce();
 
-        // Everything the peer sent in one segment is retained — including the bytes
-        // AFTER the preface's CRLFCRLF, which the h1 parser would have swallowed.
+        // Everything the peer sent in one segment is retained — including the bytes AFTER the preface's CRLFCRLF, which the h1 parser would have swallowed.
         try testing.expectEqualStrings(preface_and_settings, got);
         try testing.expect(got.len > 24);
     }
@@ -220,9 +163,7 @@ const connection_reader_tests = struct {
         var reader = ConnectionReader.init(testing.allocator, .{ .plain = fd });
         defer reader.deinit();
 
-        // The server writes the response back on this exact transport, so the
-        // accessor must return an equivalent stream (not a copy of an fd it
-        // dropped, and not a TLS stream for a plain socket).
+        // The server writes the response back on this exact transport, so the accessor must return an equivalent stream (not a copy of an fd it dropped, and not a TLS stream for a plain socket).
         try testing.expect(!reader.stream().isTls());
         try testing.expectEqual(fd, reader.stream().plain);
     }

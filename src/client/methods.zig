@@ -1,6 +1,4 @@
-//! One-liner HTTP-verb helpers that build a Request and call perform.
-//! These are the "easy to read" call site for callers who don't need
-//! per-request overrides beyond headers/body.
+//! One-liner HTTP-verb helpers that build a Request and call perform. These are the "easy to read" call site for callers who don't need per-request overrides beyond headers/body.
 
 const std = @import("std");
 const Client = @import("client.zig").Client;
@@ -73,33 +71,10 @@ pub fn delete(
     }, options);
 }
 
-// ============================================================================
-// Tests — moved here from `integration_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = integration_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `integration_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = integration_tests; }` below pulls them into the run. ============================================================================
 
 const integration_tests = struct {
-    // Behavioural tests against an in-process GinwaServer fixture.
-    //
-    // These tests were originally written against https://httpbin.org but
-    // were rewritten to hit a local `custom_http_server` so the suite is
-    // network-independent (CI runs in air-gapped sandboxes; httpbin.org
-    // rate-limits; DNS can flap). The route surface mirrors httpbin's
-    // endpoints so the test intent is preserved:
-    //
-    //   GET    /get       → 200, returns "ok"
-    //   POST   /post      → 200, echoes body back (Content-Length aware)
-    //   PUT    /put       → 200, echoes body back
-    //   PATCH  /patch     → 200, echoes body back
-    //   DELETE /delete    → 200, returns "deleted"
-    //   GET    /status/N  → N (e.g. /status/404 → 404)
-    //   GET    /redirect/N → 302 → /redirect/(N-1) → ... → 200 /get
-    //
-    // Pattern mirrors the httpbin endpoints exercised by
-    // `modules/http/HttpClient.zig` for parity testing.
+    // Behavioural tests against an in-process GinwaServer fixture. These tests were originally written against https://httpbin.org but were rewritten to hit a local `custom_http_server` so the suite is network-independent (CI runs in air-gapped sandboxes; httpbin.org rate-limits; DNS can flap). The route surface mirrors httpbin's endpoints so the test intent is preserved: GET    /get       → 200, returns "ok" POST   /post      → 200, echoes body back (Content-Length aware) PUT    /put       → 200, echoes body back PATCH  /patch     → 200, echoes body back DELETE /delete    → 200, returns "deleted" GET    /status/N  → N (e.g. /status/404 → 404) GET    /redirect/N → 302 → /redirect/(N-1) → ... → 200 /get Pattern mirrors the httpbin endpoints exercised by `modules/http/HttpClient.zig` for parity testing.
 
     const builtin = @import("builtin");
     const testing = std.testing;
@@ -110,8 +85,7 @@ const integration_tests = struct {
     const HttpRequest = gserverz.HttpRequest;
     const HttpResponse = gserverz.HttpResponse;
 
-    /// Local HTTP test server. Same shape as the streaming TestServer so
-    /// both suites share the fixture semantics.
+    /// Local HTTP test server. Same shape as the streaming TestServer so both suites share the fixture semantics.
     const TestServer = struct {
         server: *gserverz.GinwaServer,
         io: std.Io,
@@ -144,8 +118,7 @@ const integration_tests = struct {
             try self.server.router.put("/put", echoPutHandler);
             try self.server.router.patch("/patch", echoPatchHandler);
             try self.server.router.delete("/delete", deleteHandler);
-            // The GinwaServer router uses `:param` placeholders for path
-            // segments. /status/:n matches /status/404 etc.
+            // The GinwaServer router uses `:param` placeholders for path segments. /status/:n matches /status/404 etc.
             try self.server.router.get("/status/:n", statusHandler);
             try self.server.router.get("/redirect/:n", redirectHandler);
         }
@@ -172,12 +145,7 @@ const integration_tests = struct {
 
     // ----- Route handlers -----
 
-    /// Cross-platform `getsockname` wrapper. Linux/macOS share
-    /// `std.posix.sockaddr.in`; Windows needs `std.os.windows.sockaddr.in`.
-    /// Both are `struct { family: u16, port: u8[2], addr: u8[4], zero: u8[8] }`
-    /// (IPv4 sockaddr_in) — we just need `.port` at the same offset.
-    /// Declared at module scope (Zig 0.16 rule: `extern "c"` must be at file
-    /// top-level, not inside function bodies).
+    /// Cross-platform `getsockname` wrapper. Linux/macOS share `std.posix.sockaddr.in`; Windows needs `std.os.windows.sockaddr.in`. Both are `struct { family: u16, port: u8[2], addr: u8[4], zero: u8[8] }` (IPv4 sockaddr_in) — we just need `.port` at the same offset. Declared at module scope (Zig 0.16 rule: `extern "c"` must be at file top-level, not inside function bodies).
     extern "c" fn getsockname(
         sockfd: c_int,
         addr: *std.posix.sockaddr,
@@ -186,10 +154,7 @@ const integration_tests = struct {
 
     fn getBoundPort(sock_fd: c_int) !u16 {
         if (builtin.os.tag == .windows) {
-            // On Windows we go through libc (link_libc is true for the test
-            // module via custom_http_server's build.zig). `std.c.sockaddr.in`
-            // has the same layout as Linux's `std.posix.sockaddr.in`:
-            // `sin_port` is `u16` in network byte order.
+            // On Windows we go through libc (link_libc is true for the test module via custom_http_server's build.zig). `std.c.sockaddr.in` has the same layout as Linux's `std.posix.sockaddr.in`: `sin_port` is `u16` in network byte order.
             var raw: std.c.sockaddr.in = undefined;
             var len: c_int = @intCast(@sizeOf(@TypeOf(raw)));
             const rc = getsockname(sock_fd, @ptrCast(&raw), @ptrCast(&len));
@@ -208,11 +173,7 @@ const integration_tests = struct {
     }
 
     fn echoPostHandler(_: HttpContext, req: HttpRequest, res: HttpResponse) !HttpResponse {
-        // The GinwaServer already buffers the entire request body into
-        // req.body (a `[]const u8`) before invoking handlers — no streaming
-        // read needed. Truncate to Content-Length to handle clients that
-        // sent extra framing (libcurl is well-behaved, so this is usually
-        // the full body).
+        // The GinwaServer already buffers the entire request body into req.body (a `[]const u8`) before invoking handlers — no streaming read needed. Truncate to Content-Length to handle clients that sent extra framing (libcurl is well-behaved, so this is usually the full body).
         const content_length_str = req.headers.get("content-length") orelse "";
         const cap = std.fmt.parseInt(usize, content_length_str, 10) catch req.body.len;
         const n = @min(cap, req.body.len);
@@ -232,27 +193,20 @@ const integration_tests = struct {
     }
 
     fn statusHandler(ctx: HttpContext, req: HttpRequest, _: HttpResponse) !HttpResponse {
-        // n is bound by the /status/:n route pattern. Default to 400 if
-        // the parameter is missing or unparseable.
+        // n is bound by the /status/:n route pattern. Default to 400 if the parameter is missing or unparseable.
         const n_str = req.params.get("n") orelse "400";
         const code = std.fmt.parseInt(u16, n_str, 10) catch 400;
         return HttpResponse.init(code, "Status", ctx.allocator);
     }
 
     fn redirectHandler(ctx: HttpContext, req: HttpRequest, _: HttpResponse) !HttpResponse {
-        // /redirect/N → 302 to /redirect/(N-1); /redirect/1 → 302 to /get.
-        //
-        // The Location string is owned by the per-request arena. We do NOT
-        // free it here — the response's Location header holds a slice
-        // header pointing to it, and the server serializes the response
-        // AFTER this function returns. Deferring free would cause the
-        // Location header to point at freed memory when serialized.
+        // /redirect/N → 302 to /redirect/(N-1); /redirect/1 → 302 to /get. The Location string is owned by the per-request arena. We do NOT free it here — the response's Location header holds a slice header pointing to it, and the server serializes the response AFTER this function returns. Deferring free would cause the Location header to point at freed memory when serialized.
         const n_str = req.params.get("n") orelse "1";
         const n = std.fmt.parseInt(usize, n_str, 10) catch 1;
         const location: []const u8 = if (n <= 1)
             "/get"
         else
-            std.fmt.allocPrint(ctx.allocator, "/redirect/{d}", .{n - 1}) catch unreachable;
+            std.fmt.allocPrint(ctx.allocator, "/redirect/{d}", .{n - 1}) catch @panic("redirect path allocation failed");
 
         var resp = HttpResponse.init(302, "Found", ctx.allocator);
         try resp.headers.put("location", location);
@@ -277,11 +231,7 @@ const integration_tests = struct {
         var client = custom_http_client.Client.init(allocator);
         defer client.deinit();
         var resp = client.perform(.{ .method = .GET, .url = url }, .{}) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
         defer resp.deinit(allocator);
@@ -311,11 +261,7 @@ const integration_tests = struct {
             .body = body,
             .headers = &headers,
         }, .{}) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
         defer resp.deinit(allocator);
@@ -346,11 +292,7 @@ const integration_tests = struct {
                 .body = body,
                 .headers = &headers,
             }, .{}) catch |err| switch (err) {
-                error.ConnectionRefused,
-                error.ConnectionTimeout,
-                error.OperationTimedOut,
-                error.DnsError,
-                error.TlsError => return error.SkipZigTest,
+                error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
                 else => return err,
             };
             defer resp.deinit(allocator);
@@ -369,11 +311,7 @@ const integration_tests = struct {
                 .body = body,
                 .headers = &headers,
             }, .{}) catch |err| switch (err) {
-                error.ConnectionRefused,
-                error.ConnectionTimeout,
-                error.OperationTimedOut,
-                error.DnsError,
-                error.TlsError => return error.SkipZigTest,
+                error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
                 else => return err,
             };
             defer resp.deinit(allocator);
@@ -393,11 +331,7 @@ const integration_tests = struct {
         var client = custom_http_client.Client.init(allocator);
         defer client.deinit();
         var resp = client.perform(.{ .method = .DELETE, .url = url }, .{}) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
         defer resp.deinit(allocator);
@@ -416,11 +350,7 @@ const integration_tests = struct {
         var client = custom_http_client.Client.init(allocator);
         defer client.deinit();
         var resp = client.perform(.{ .method = .GET, .url = url }, .{}) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
         defer resp.deinit(allocator);
@@ -439,11 +369,7 @@ const integration_tests = struct {
         var client = custom_http_client.Client.init(allocator);
         defer client.deinit();
         var resp = client.perform(.{ .method = .GET, .url = url }, .{ .follow_redirects = true, .max_redirects = 10 }) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
         defer resp.deinit(allocator);
