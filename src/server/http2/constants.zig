@@ -1,7 +1,4 @@
-//! HTTP/2 (RFC 9113) + HPACK (RFC 7541) constants.
-//!
-//! Std-only, no I/O, no allocation. Every other `http2/*.zig` file depends on
-//! this one, so it is deliberately dependency-free.
+//! HTTP/2 (RFC 9113) + HPACK (RFC 7541) constants. Std-only, no I/O, no allocation. Every other `http2/*.zig` file depends on this one, so it is deliberately dependency-free.
 
 const std = @import("std");
 
@@ -15,9 +12,7 @@ pub fn isPreface(bytes: []const u8) bool {
     return std.mem.eql(u8, bytes[0..PREFACE.len], PREFACE);
 }
 
-/// True when `bytes` is a prefix of the preface and could still become the
-/// preface with more data (used by the server's sniffer). Never true for an
-/// empty slice.
+/// True when `bytes` is a prefix of the preface and could still become the preface with more data (used by the server's sniffer). Never true for an empty slice.
 pub fn isPrefacePrefix(bytes: []const u8) bool {
     if (bytes.len == 0 or bytes.len > PREFACE.len) return false;
     return std.mem.eql(u8, bytes, PREFACE[0..bytes.len]);
@@ -92,13 +87,7 @@ pub const our_header_table_size: u32 = 4096;
 /// SETTINGS ids we advertise, in the order they are emitted.
 pub const advertised_settings_len = 5;
 
-// ============================================================================
-// Tests — moved here from `constants_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = constants_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `constants_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = constants_tests; }` below pulls them into the run. ============================================================================
 
 const constants_tests = struct {
     const constants = @import("constants.zig");
@@ -126,9 +115,7 @@ const constants_tests = struct {
     }
 
     test "preface: the embedded CRLFCRLF sits at byte 14 (read-ahead trap)" {
-        // The h1 reader stops at the first CRLFCRLF; the preface contains one at
-        // offset 14 ("PRI * HTTP/2.0" is 14 bytes). This is exactly why the server
-        // must sniff BEFORE the HTTP/1.1 parser (plan task T19 / risk R1).
+        // The h1 reader stops at the first CRLFCRLF; the preface contains one at offset 14 ("PRI * HTTP/2.0" is 14 bytes). This is exactly why the server must sniff BEFORE the HTTP/1.1 parser (plan task T19 / risk R1).
         const idx = std.mem.indexOf(u8, constants.PREFACE, "\r\n\r\n").?;
         try testing.expectEqual(@as(usize, 14), idx);
         try testing.expectEqual(@as(usize, 24), constants.preface_len);

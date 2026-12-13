@@ -1,87 +1,34 @@
-//! Generic worked-example showing how to use `Router.group(...)` and
-//! `Group.use(...)` (middleware). Lives inside the module so it
-//! doubles as living documentation AND as a runnable test fixture.
-//!
-//! What's here:
-//!   - `registerExampleRoutes(router)` — pure Zig, registers a small
-//!     sample API on the caller-provided router. No external
-//!     dependencies (no DB, no template engine, no auth). Safe to
-//!     call from tests or from a project's bootstrap.
-//!   - dummy handlers (helloHandler, echoBodyHandler, etc.) — minimal
-//!     responses suitable for inspection.
-//!   - dummy middlewares (requestLogger, authGuard) — one passes
-//!     through with header augmentation, one short-circuits.
-//!   - `test "..."` blocks cover each scenario:
-//!       * group + simple middleware runs the chain
-//!       * nested group inherits parent prefix + middlewares
-//!       * middleware that short-circuits returns its own response
-//!       * middleware that augments `res` via `res.withHeader(...)`
-//!       * routes outside the group do NOT inherit the middleware
-//!       * paths get the prefix joined with no double slash
-//!
-//! How to read this file:
-//!   1. Look at `requestLogger` and `authGuard` to see the
-//!      `MiddlewareFn` signature and the "call chain.next(...) to
-//!      continue, return your own response to short-circuit" rule.
-//!   2. Look at `registerExampleRoutes` for the canonical usage of
-//!      `router.group(prefix)`, `group.use(mw)`, `group.get(path, h)`,
-//!      `group.group(prefix)`, etc.
-//!   3. The `test` blocks at the bottom show expected outcomes —
-//!      `zig build test` runs them all.
+//! Generic worked-example showing how to use `Router.group(...)` and `Group.use(...)` (middleware). Lives inside the module so it doubles as living documentation AND as a runnable test fixture. What's here: - `registerExampleRoutes(router)` — pure Zig, registers a small sample API on the caller-provided router. No external dependencies (no DB, no template engine, no auth). Safe to call from tests or from a project's bootstrap. - dummy handlers (helloHandler, echoBodyHandler, etc.) — minimal responses suitable for inspection. - dummy middlewares (requestLogger, authGuard) — one passes through with header augmentation, one short-circuits. - `test "..."` blocks cover each scenario: group + simple middleware runs the chain nested group inherits parent prefix + middlewares middleware that short-circuits returns its own response middleware that augments `res` via `res.withHeader(...)` routes outside the group do NOT inherit the middleware paths get the prefix joined with no double slash How to read this file: 1. Look at `requestLogger` and `authGuard` to see the `MiddlewareFn` signature and the "call chain.next(...) to continue, return your own response to short-circuit" rule. 2. Look at `registerExampleRoutes` for the canonical usage of `router.group(prefix)`, `group.use(mw)`, `group.get(path, h)`, `group.group(prefix)`, etc. 3. The `test` blocks at the bottom show expected outcomes — `zig build test` runs them all.
 
 const std = @import("std");
 const http_parser = @import("http_parser.zig");
 const router = @import("router.zig");
 const Router = router.Router;
 
-// ────────────────────────────────────────────────────────────────────
-// Public surface
-// ────────────────────────────────────────────────────────────────────
+// ──────────────────────────────────────────────────────────────────── Public surface ────────────────────────────────────────────────────────────────────
 
-/// Register the example routes on `router`. Use this as a template
-/// for your own API — copy the function and substitute real handlers.
-///
-/// Returns a small `ExampleShape` so tests can check what got
-/// registered (route count, prefix).
+/// Register the example routes on `router`. Use this as a template for your own API — copy the function and substitute real handlers. Returns a small `ExampleShape` so tests can check what got registered (route count, prefix).
 pub fn registerExampleRoutes(arena: std.mem.Allocator, router_inst: *Router) ExampleShape {
     _ = arena; // Reserved for future use (e.g., a precomputed routes table).
     const r = router_inst;
 
-    // ── Public routes (no group, no middleware) ──────────────────────
-    // These are reachable without going through any middleware —
-    // good for things like /health and the landing page.
-    r.get("/health", healthHandler) catch unreachable;
-    r.get("/", helloHandler) catch unreachable;
+    // ── Public routes (no group, no middleware) ────────────────────── These are reachable without going through any middleware — good for things like /health and the landing page.
+    r.get("/health", healthHandler) catch @panic("example setup failed");
+    r.get("/", helloHandler) catch @panic("example setup failed");
 
-    // ── Protected /api/v1 group with a request-Id middleware ─────────
-    // Every route registered on this group:
-    //   * has the prefix /api/v1 prepended
-    //   * runs through `requestLogger` BEFORE its handler
-    //
-    // Note: `requestLogger` always calls `chain.next(...)` so it
-    // doesn't change behavior — it just augments responses with an
-    // `X-Request-Id` header. To make it stricter, change it to
-    // verify something about `req` and short-circuit on failure.
+    // ── Protected /api/v1 group with a request-Id middleware ───────── Every route registered on this group: has the prefix /api/v1 prepended runs through `requestLogger` BEFORE its handler Note: `requestLogger` always calls `chain.next(...)` so it doesn't change behavior — it just augments responses with an `X-Request-Id` header. To make it stricter, change it to verify something about `req` and short-circuit on failure.
     var api = r.group("/api");
-    api.use(requestLogger) catch unreachable;
+    api.use(requestLogger) catch @panic("example setup failed");
 
-    api.get("/v1/ping", jsonHandler(.{ .body = "{\"pong\":true}" })) catch unreachable;
-    api.post("/v1/echo", echoBodyHandler) catch unreachable;
+    api.get("/v1/ping", jsonHandler(.{ .body = "{\"pong\":true}" })) catch @panic("example setup failed");
+    api.post("/v1/echo", echoBodyHandler) catch @panic("example setup failed");
 
-    // ── Nested group: /api/v1/admin gated by an authGuard ──────────
-    // The inner group inherits:
-    //   * prefix chain: /api + /v1/admin → /api/v1/admin
-    //   * middlewares:  [requestLogger, authGuard]   (authGuard is added last → runs last)
-    //
-    // So a request to /api/v1/admin/secret runs:
-    //     requestLogger → authGuard → secretHandler
-    // And a request to /api/v1/ping runs:
-    //     requestLogger → pingHandler   (authGuard does NOT run)
-    var admin = api.group("/v1/admin") catch unreachable;
-    admin.use(authGuard) catch unreachable;
+    // ── Nested group: /api/v1/admin gated by an authGuard ────────── The inner group inherits: prefix chain: /api + /v1/admin → /api/v1/admin middlewares:  [requestLogger, authGuard]   (authGuard is added last → runs last) So a request to /api/v1/admin/secret runs: requestLogger → authGuard → secretHandler And a request to /api/v1/ping runs: requestLogger → pingHandler   (authGuard does NOT run)
+    var admin = api.group("/v1/admin") catch @panic("example setup failed");
+    admin.use(authGuard) catch @panic("example setup failed");
 
-    admin.get("/secret", jsonHandler(.{ .body = "{\"secret\":\"top-level\"}" })) catch unreachable;
-    admin.post("/secret", echoBodyHandler) catch unreachable;
+    admin.get("/secret", jsonHandler(.{ .body = "{\"secret\":\"top-level\"}" })) catch @panic("example setup failed");
+    admin.post("/secret", echoBodyHandler) catch @panic("example setup failed");
 
     return .{
         .public_route_count = 2,
@@ -90,19 +37,14 @@ pub fn registerExampleRoutes(arena: std.mem.Allocator, router_inst: *Router) Exa
     };
 }
 
-/// Shape returned by `registerExampleRoutes` so tests can assert
-/// what got wired up. (Zig doesn't have a built-in way to introspect
-/// a Router's registered routes.)
+/// Shape returned by `registerExampleRoutes` so tests can assert what got wired up. (Zig doesn't have a built-in way to introspect a Router's registered routes.)
 pub const ExampleShape = struct {
     public_route_count: usize,
     api_prefix: []const u8,
     admin_prefix: []const u8,
 };
 
-// ────────────────────────────────────────────────────────────────────
-// Handlers — dumb stubs that return JSON/plain text. Replace these
-// with real handlers in your application.
-// ────────────────────────────────────────────────────────────────────
+// ──────────────────────────────────────────────────────────────────── Handlers — dumb stubs that return JSON/plain text. Replace these with real handlers in your application. ────────────────────────────────────────────────────────────────────
 
 fn healthHandler(
     _: http_parser.HttpContext,
@@ -128,8 +70,7 @@ fn echoBodyHandler(
     return res.withBody(req.body);
 }
 
-/// Builds a handler that always returns the same JSON body. Useful
-/// for `api.get("/path", jsonHandler(.{...}))` inline declarations.
+/// Builds a handler that always returns the same JSON body. Useful for `api.get("/path", jsonHandler(.{...}))` inline declarations.
 fn jsonHandler(comptime config: struct { body: []const u8 }) fn (
     http_parser.HttpContext,
     http_parser.HttpRequest,
@@ -146,49 +87,30 @@ fn jsonHandler(comptime config: struct { body: []const u8 }) fn (
     }.h;
 }
 
-// ────────────────────────────────────────────────────────────────────
-// Middlewares
-//
-// Two flavors demonstrated:
-//
-//   1. `requestLogger` — augments the response on the way IN, always
-//      calls `chain.next(...)`. Use this pattern for non-blocking
-//      observability (logging, request IDs, response timing).
-//
-//   2. `authGuard`     — gates on a header. When missing or wrong,
-//      returns its own 401 response WITHOUT calling `chain.next(...)`,
-//      short-circuiting the chain (the final handler never runs).
-// ────────────────────────────────────────────────────────────────────
+// ──────────────────────────────────────────────────────────────────── Middlewares Two flavors demonstrated: 1. `requestLogger` — augments the response on the way IN, always calls `chain.next(...)`. Use this pattern for non-blocking observability (logging, request IDs, response timing). 2. `authGuard`     — gates on a header. When missing or wrong, returns its own 401 response WITHOUT calling `chain.next(...)`, short-circuiting the chain (the final handler never runs). ────────────────────────────────────────────────────────────────────
 
 const AUTH_HEADER_VALUE = "Bearer secret-token-please-change";
 
-/// Request-logger middleware. Reads no state from the request; just
-/// stamps every response with `X-Request-Id` so callers can correlate
-/// requests across hops. Always passes through.
+/// Request-logger middleware. Reads no state from the request; just stamps every response with `X-Request-Id` so callers can correlate requests across hops. Always passes through.
 pub fn requestLogger(
     ctx: http_parser.HttpContext,
     req: http_parser.HttpRequest,
     res: http_parser.HttpResponse,
     chain: *router.MiddlewareChain,
 ) anyerror!http_parser.HttpResponse {
-    // Generate a fake request id (in real code: std.crypto.random or
-    // a uuid-from-time). Hard-coded for the example so tests stay
-    // deterministic.
+    // Generate a fake request id (in real code: std.crypto.random or a uuid-from-time). Hard-coded for the example so tests stay deterministic.
     const stamped = res.withHeader("X-Request-Id", "example-trace-1");
     return chain.next(ctx, req, stamped);
 }
 
-/// Auth-guard middleware. Reads the `Authorization` header. On
-/// success calls `chain.next(...)`; on failure returns 401 short-
-/// circuiting the chain.
+/// Auth-guard middleware. Reads the `Authorization` header. On success calls `chain.next(...)`; on failure returns 401 short- circuiting the chain.
 pub fn authGuard(
     ctx: http_parser.HttpContext,
     req: http_parser.HttpRequest,
     res: http_parser.HttpResponse,
     chain: *router.MiddlewareChain,
 ) anyerror!http_parser.HttpResponse {
-    // For the example we hard-code the expected token. In real code
-    // compare against a JWT signature or a session record.
+    // For the example we hard-code the expected token. In real code compare against a JWT signature or a session record.
     const provided = req.headers.get("Authorization") orelse
         return res.withHeader("WWW-Authenticate", "Bearer").withBody("missing authorization header");
 
@@ -199,10 +121,7 @@ pub fn authGuard(
     return chain.next(ctx, req, res);
 }
 
-// ────────────────────────────────────────────────────────────────────
-// Tests — each exercises a specific feature of group + middleware.
-// Run via `zig build test` from `src/modules/custom_http_server`.
-// ────────────────────────────────────────────────────────────────────
+// ──────────────────────────────────────────────────────────────────── Tests — each exercises a specific feature of group + middleware. Run via `zig build test` from `src/modules/custom_http_server`. ────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
 
@@ -221,28 +140,18 @@ fn makeRequest(method: []const u8, path: []const u8, hdrs: ?std.StringHashMap([]
     };
 }
 
-/// Bootstrap a Router living on a heap-allocated ArenaAllocator.
-///
-/// The arena is heap-allocated (via `testing.allocator`) so the
-/// Router's `arena: Allocator` field — which captures the arena's
-/// `*ArenaAllocator` pointer — stays valid for the lifetime of the
-/// arena. (Earlier versions returned the arena by value, which made
-/// Router.arena a dangling pointer into the bootstrap function's
-/// stack frame after return — segfault at the first allocation
-/// through Router.arena.)
+/// Bootstrap a Router living on a heap-allocated ArenaAllocator. The arena is heap-allocated (via `testing.allocator`) so the Router's `arena: Allocator` field — which captures the arena's `*ArenaAllocator` pointer — stays valid for the lifetime of the arena. (Earlier versions returned the arena by value, which made Router.arena a dangling pointer into the bootstrap function's stack frame after return — segfault at the first allocation through Router.arena.)
 fn bootstrap() struct { arena: *std.heap.ArenaAllocator, r: *Router } {
-    const arena = testing.allocator.create(std.heap.ArenaAllocator) catch unreachable;
+    const arena = testing.allocator.create(std.heap.ArenaAllocator) catch @panic("example setup failed");
     arena.* = std.heap.ArenaAllocator.init(testing.allocator);
-    const r = arena.allocator().create(Router) catch unreachable;
+    const r = arena.allocator().create(Router) catch @panic("example setup failed");
     r.* = Router.init(arena.allocator());
     return .{ .arena = arena, .r = r };
 }
 
 test "example: public /health resolves (no middleware)" {
     var bs = bootstrap();
-    // Arena lives on the heap; the defer runs `arena.deinit()` (frees
-    // every allocation it made) then `testing.allocator.destroy(arena)`
-    // (frees the arena struct itself).
+    // Arena lives on the heap; the defer runs `arena.deinit()` (frees every allocation it made) then `testing.allocator.destroy(arena)` (frees the arena struct itself).
     defer {
         bs.arena.deinit();
         testing.allocator.destroy(bs.arena);
@@ -311,11 +220,7 @@ test "example: nested group inherits prefix AND parent middlewares" {
 
     _ = registerExampleRoutes(bs.arena.allocator(), bs.r);
 
-    // /api/v1/admin/secret should:
-    //   1. Match the nested group's prefix /api/v1/admin + /secret = /api/v1/admin/secret
-    //   2. Run requestLogger (inherited from outer /api group)
-    //   3. Run authGuard (added by inner /api/v1/admin group)
-    //   4. Then run the handler.
+    // /api/v1/admin/secret should: 1. Match the nested group's prefix /api/v1/admin + /secret = /api/v1/admin/secret 2. Run requestLogger (inherited from outer /api group) 3. Run authGuard (added by inner /api/v1/admin group) 4. Then run the handler.
     var headers = std.StringHashMap([]const u8).init(testing.allocator);
     defer headers.deinit();
     try headers.put("Authorization", AUTH_HEADER_VALUE);
@@ -360,17 +265,10 @@ test "example: authGuard short-circuits when Authorization header missing" {
     switch (result.?) {
         .handler => |h| {
             const resp = try h.chain.run(h.ctx, h.req, h.res);
-            // Chain short-circuited at authGuard — body is the guard's
-            // "missing authorization header" message, NOT the handler's
-            // json body.
+            // Chain short-circuited at authGuard — body is the guard's "missing authorization header" message, NOT the handler's json body.
             try testing.expectEqualStrings("missing authorization header", resp.body);
             try testing.expectEqualStrings("Bearer", resp.headers.get("WWW-Authenticate").?);
-            // Note: requestLogger ran FIRST (it's earlier in the chain),
-            // so its X-Request-Id header IS still on the response —
-            // requestLogger called chain.next(...) to invoke authGuard,
-            // and the header it stamped traveled along. This is the
-            // desired middleware semantic: earlier middlewares' effects
-            // persist through a later short-circuit.
+            // Note: requestLogger ran FIRST (it's earlier in the chain), so its X-Request-Id header IS still on the response — requestLogger called chain.next(...) to invoke authGuard, and the header it stamped traveled along. This is the desired middleware semantic: earlier middlewares' effects persist through a later short-circuit.
             try testing.expectEqualStrings("example-trace-1", resp.headers.get("X-Request-Id").?);
         },
         else => return error.UnexpectedMatchVariant,
@@ -416,8 +314,7 @@ test "example: routes outside the group don't run the middleware" {
 
     _ = registerExampleRoutes(bs.arena.allocator(), bs.r);
 
-    // /health is registered with r.get(...) — NOT through api. So no
-    // middleware runs, and no X-Request-Id is stamped.
+    // /health is registered with r.get(...) — NOT through api. So no middleware runs, and no X-Request-Id is stamped.
     var req = makeRequest("GET", "/health", null);
     defer req.headers.deinit();
     defer req.params.deinit();

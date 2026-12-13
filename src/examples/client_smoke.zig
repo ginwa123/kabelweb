@@ -1,6 +1,4 @@
-//! Minimal CLI: `custom_http_client <METHOD> <URL>` → prints
-//! "status=N bytes=N ip=v4" on success, exits 1 on failure.
-//! Used for manual smoke tests against real endpoints.
+//! Minimal CLI: `custom_http_client <METHOD> <URL>` → prints "status=N bytes=N ip=v4" on success, exits 1 on failure. Used for manual smoke tests against real endpoints.
 
 const std = @import("std");
 const custom_http_client = @import("kabelweb").client;
@@ -9,9 +7,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
 
     const args = try init.minimal.args.toSlice(arena);
-    // `toSlice` returns args including the program name as [0]; the actual
-    // positional args are [1..]. We expect exactly one extra METHOD and
-    // one URL.
+    // `toSlice` returns args including the program name as [0]; the actual positional args are [1..]. We expect exactly one extra METHOD and one URL.
     if (args.len < 3) {
         std.debug.print("usage: custom_http_client <METHOD> <URL>\n", .{});
         std.process.exit(1);

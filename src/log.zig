@@ -1,8 +1,4 @@
-//! Gated logging for the library.
-//!
-//! Nothing is logged unless the process runs in a development environment:
-//! set `KABELWEB_ENV=development` (or `DEVELOPMENT=1`). Every log call in
-//! `src/` goes through this module so that rule lives in one place.
+//! Library logging, silent unless KABELWEB_ENV=development (or DEVELOPMENT=1).
 
 const std = @import("std");
 
@@ -29,10 +25,6 @@ pub inline fn err(comptime fmt: []const u8, args: anytype) void {
     if (isDevelopment()) std.log.err(fmt, args);
 }
 
-pub inline fn warn(comptime fmt: []const u8, args: anytype) void {
-    if (isDevelopment()) std.log.warn(fmt, args);
-}
-
 pub inline fn info(comptime fmt: []const u8, args: anytype) void {
     if (isDevelopment()) std.log.info(fmt, args);
 }
@@ -48,10 +40,6 @@ pub fn scoped(comptime scope: @EnumLiteral()) type {
 
         pub inline fn err(comptime fmt: []const u8, args: anytype) void {
             if (isDevelopment()) logger.err(fmt, args);
-        }
-
-        pub inline fn warn(comptime fmt: []const u8, args: anytype) void {
-            if (isDevelopment()) logger.warn(fmt, args);
         }
 
         pub inline fn info(comptime fmt: []const u8, args: anytype) void {

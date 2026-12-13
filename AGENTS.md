@@ -20,4 +20,4 @@
 - Add behavior tests for ordinary requests, repeated requests, fixed-buffer exhaustion, and overflow compatibility.
 - Count fallback allocations across repeated calls; the delta must be zero after warmup.
 - Run `zig fmt`, `zig build`, focused tests, and the full test suite.
-- Run `zginlint --max-comment-lines 1` on changed Zig files and keep each file at or below 3000 lines.
+- Run `zginlint --max-comment-lines 1` on changed Zig files and keep each file at or below 1000 lines.

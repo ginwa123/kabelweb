@@ -1,8 +1,4 @@
-//! HTTP response — body + headers + status.
-//!
-//! All fields are owned by the `Response`; `deinit` frees everything
-//! that was heap-allocated by `Client.perform()`. The caller MUST
-//! call `deinit` exactly once on success OR error path.
+//! HTTP response — body + headers + status. All fields are owned by the `Response`; `deinit` frees everything that was heap-allocated by `Client.perform()`. The caller MUST call `deinit` exactly once on success OR error path.
 
 const std = @import("std");
 const Header = @import("request.zig").Header;
@@ -18,11 +14,7 @@ pub const Response = struct {
     /// Resolved IP of the last connection, if any.
     primary_ip: []const u8,
 
-    /// Free all heap-allocated fields. Safe to call ONCE per Response.
-    /// After calling, the Response is left in zero-state.
-    ///
-    /// Accepts `*const` so callers can use `const resp = ...; defer resp.deinit(...)`
-    /// without needing `@constCast`.
+    /// Free all heap-allocated fields. Safe to call ONCE per Response. After calling, the Response is left in zero-state. Accepts `*const` so callers can use `const resp = ...; defer resp.deinit(...)` without needing `@constCast`.
     pub fn deinit(self: *const Response, allocator: std.mem.Allocator) void {
         allocator.free(self.body);
         for (self.headers) |h| {
@@ -35,36 +27,10 @@ pub const Response = struct {
     }
 };
 
-// ============================================================================
-// Tests — moved here from `memory_leak_test.zig` (the separate `*_test.zig` file was
-// deleted) so the tests live next to the implementation they cover.
-//
-// Kept in a namespace so the test helpers cannot shadow this file's own
-// declarations. `test { _ = memory_leak_tests; }` below pulls them into the run.
-// ============================================================================
+// ============================================================================ Tests — moved here from `memory_leak_test.zig` (the separate `*_test.zig` file was deleted) so the tests live next to the implementation they cover. Kept in a namespace so the test helpers cannot shadow this file's own declarations. `test { _ = memory_leak_tests; }` below pulls them into the run. ============================================================================
 
 const memory_leak_tests = struct {
-    // Memory-leak regression tests. ALL tests run under std.testing.allocator
-    // which fails the test on ANY unfreed allocation.
-    //
-    // The Zig testing.allocator wraps the GPA with canaries and a deinit
-    // check at scope end. A leak triggers a full backtrace dump.
-    //
-    // Coverage:
-    //   - non-streaming path (`Client.perform`): see "GET happy path" /
-    //     "POST with body" / "ConnectionRefused" / "200 sequential" below.
-    //   - streaming path (`Client.openStream` + `ResponseStream` +
-    //     `StreamScanner`): see "stream: ..." tests below. These were added
-    //     2026-07-25 because the streaming code has its own allocator
-    //     ownership (SharedState owns the queue, slist, url_buf, method_buf,
-    //     ua_buf, header_lines, headers, url_effective, primary_ip; the
-    //     scanner owns carry and line_buf) and was previously only exercised
-    //     by `the colocated stream tests in stream.zig` for behavior, not leak-tightness.
-    //
-    // Cross-platform fixture: uses an in-process `custom_http_server`
-    // (GinwaServer on an ephemeral port), mirroring the pattern in
-    // `the colocated stream tests in stream.zig` and `the integration suite in methods.zig`. Eliminates the
-    // httpbin.org dependency so the suite runs in air-gapped CI.
+    // Memory-leak regression tests. ALL tests run under std.testing.allocator which fails the test on ANY unfreed allocation. The Zig testing.allocator wraps the GPA with canaries and a deinit check at scope end. A leak triggers a full backtrace dump. Coverage: - non-streaming path (`Client.perform`): see "GET happy path" / "POST with body" / "ConnectionRefused" / "200 sequential" below. - streaming path (`Client.openStream` + `ResponseStream` + `StreamScanner`): see "stream: ..." tests below. These were added 2026-07-25 because the streaming code has its own allocator ownership (SharedState owns the queue, slist, url_buf, method_buf, ua_buf, header_lines, headers, url_effective, primary_ip; the scanner owns carry and line_buf) and was previously only exercised by `the colocated stream tests in stream.zig` for behavior, not leak-tightness. Cross-platform fixture: uses an in-process `custom_http_server` (GinwaServer on an ephemeral port), mirroring the pattern in `the colocated stream tests in stream.zig` and `the integration suite in methods.zig`. Eliminates the httpbin.org dependency so the suite runs in air-gapped CI.
 
     const testing = std.testing;
     const builtin = @import("builtin");
@@ -97,10 +63,7 @@ const memory_leak_tests = struct {
         return @byteSwap(@as(u16, @intCast(raw.port)));
     }
 
-    /// In-process test server with routes the streaming mem-leak tests use.
-    /// Mirrors `the colocated stream tests in stream.zig::TestServer` shape (kept inline rather
-    /// than shared because each test file gets its own copy — Zig 0.16
-    /// doesn't allow sharing fixtures across test files).
+    /// In-process test server with routes the streaming mem-leak tests use. Mirrors `the colocated stream tests in stream.zig::TestServer` shape (kept inline rather than shared because each test file gets its own copy — Zig 0.16 doesn't allow sharing fixtures across test files).
     const StreamLeakServer = struct {
         server: *gserverz.GinwaServer,
         io: std.Io,
@@ -157,14 +120,13 @@ const memory_leak_tests = struct {
         var i: usize = 0;
         while (i < 20) : (i += 1) {
             var line_buf: [64]u8 = undefined;
-            const line = std.fmt.bufPrint(&line_buf, "{{\"id\":{d}}}\n", .{i}) catch unreachable;
+            const line = std.fmt.bufPrint(&line_buf, "{{\"id\":{d}}}\n", .{i}) catch @panic("line buffer too small");
             try body.appendSlice(ctx.allocator, line);
         }
         return res.withBody(body.items);
     }
 
-    /// 64 KiB body (forces multiple writeCallback invocations, exercises
-    /// the queue's multi-slot path).
+    /// 64 KiB body (forces multiple writeCallback invocations, exercises the queue's multi-slot path).
     fn bigBodyHandler(ctx: HttpContext, _: HttpRequest, res: HttpResponse) !HttpResponse {
         var body: std.ArrayList(u8) = .empty;
         var i: usize = 0;
@@ -182,8 +144,7 @@ const memory_leak_tests = struct {
         return HttpResponse.init(500, "Internal Server Error", ctx.allocator);
     }
 
-    /// Close the connection immediately after the response starts streaming.
-    /// Exercises the easy_perform failure path with chunks already pushed.
+    /// Close the connection immediately after the response starts streaming. Exercises the easy_perform failure path with chunks already pushed.
     fn closeImmediatelyHandler(ctx: HttpContext, _: HttpRequest, res: HttpResponse) !HttpResponse {
         var body: std.ArrayList(u8) = .empty;
         try body.appendSlice(ctx.allocator, "first-chunk\n");
@@ -194,11 +155,7 @@ const memory_leak_tests = struct {
         var client = custom_http_client.Client.init(allocator);
         defer client.deinit();
         return client.perform(req, opts) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError,
-            error.TlsError => return error.SkipZigTest,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError, error.TlsError => return error.SkipZigTest,
             else => return err,
         };
     }
@@ -210,9 +167,7 @@ const memory_leak_tests = struct {
             .url = "https://example.com",
         }, .{});
         defer resp.deinit(allocator);
-        // Reach here only if the call succeeded — every field is then a real
-        // allocation. testing.allocator deinit at scope end flags anything
-        // still alive.
+        // Reach here only if the call succeeded — every field is then a real allocation. testing.allocator deinit at scope end flags anything still alive.
     }
 
     test "mem: POST with body + 5 headers — full Response.deinit is clean" {
@@ -243,10 +198,7 @@ const memory_leak_tests = struct {
         defer client.deinit();
 
         const result = client.perform(.{ .method = .GET, .url = "http://127.0.0.1:1/" }, .{}) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError => return,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError => return,
             else => return err,
         };
         // If we reach here the call unexpectedly succeeded — deinit and skip.
@@ -284,28 +236,7 @@ const memory_leak_tests = struct {
         resp.deinit(allocator);
     }
 
-    // ============================================================================
-    // Streaming-path memory leak tests (added 2026-07-25).
-    //
-    // Each test runs under testing.allocator. If a chunk, slist entry, header,
-    // scanner buffer, or queue slot survives past `stream.deinit()`, the
-    // allocator reports the leak with a backtrace. The tests below exercise
-    // every code path in `stream.zig::SharedState.deinit`:
-    //   - handle (curl_easy_cleanup)
-    //   - slist (curl_slist_free_all)
-    //   - headers ArrayList (headerCallback strings)
-    //   - url_effective ArrayList (worker appends after easy_perform)
-    //   - primary_ip ArrayList (worker appends after easy_perform)
-    //   - header_lines ArrayList (each line is heap-allocated)
-    //   - url_buf, method_buf (setopt targets, heap)
-    //   - ua_buf (optional, heap)
-    //   - queue slots (writeCallback dupes each chunk)
-    //   - queue mutex (allocated in ChunkQueue.init)
-    //
-    // And every code path in `StreamScanner.deinit`:
-    //   - carry ArrayList (accumulates bytes across chunks)
-    //   - line_buf ArrayList (one line at a time)
-    // ============================================================================
+    // ============================================================================ Streaming-path memory leak tests (added 2026-07-25). Each test runs under testing.allocator. If a chunk, slist entry, header, scanner buffer, or queue slot survives past `stream.deinit()`, the allocator reports the leak with a backtrace. The tests below exercise every code path in `stream.zig::SharedState.deinit`: - handle (curl_easy_cleanup) - slist (curl_slist_free_all) - headers ArrayList (headerCallback strings) - url_effective ArrayList (worker appends after easy_perform) - primary_ip ArrayList (worker appends after easy_perform) - header_lines ArrayList (each line is heap-allocated) - url_buf, method_buf (setopt targets, heap) - ua_buf (optional, heap) - queue slots (writeCallback dupes each chunk) - queue mutex (allocated in ChunkQueue.init) And every code path in `StreamScanner.deinit`: - carry ArrayList (accumulates bytes across chunks) - line_buf ArrayList (one line at a time) ============================================================================
 
     test "mem-stream: drain 20 NDJSON lines via StreamScanner — no leak" {
         const allocator = testing.allocator;
@@ -335,14 +266,11 @@ const memory_leak_tests = struct {
             if (count > 30) break :next_line;
         }
         try testing.expect(count >= 10);
-        // testing.allocator.deinit at scope end flags any leak from
-        // SharedState, scanner buffers, slist, or queue chunks.
+        // testing.allocator.deinit at scope end flags any leak from SharedState, scanner buffers, slist, or queue chunks.
     }
 
     test "mem-stream: early termination — break out after 5 of 20 lines" {
-        // Stress: consumer stops mid-stream. The remaining 15 lines stay
-        // in the chunk queue and MUST be freed by SharedState.deinit via
-        // `while self.queue.popOne() |chunk| self.allocator.free(chunk)`.
+        // Stress: consumer stops mid-stream. The remaining 15 lines stay in the chunk queue and MUST be freed by SharedState.deinit via `while self.queue.popOne() |chunk| self.allocator.free(chunk)`.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -368,15 +296,11 @@ const memory_leak_tests = struct {
             if (opt == null) break;
             count += 1;
         }
-        // Defer order: stream.deinit → scanner.deinit. The queue still
-        // holds chunks 6..19 + the rest of line 5 split across two chunks.
-        // All of these must be freed.
+        // Defer order: stream.deinit → scanner.deinit. The queue still holds chunks 6..19 + the rest of line 5 split across two chunks. All of these must be freed.
     }
 
     test "mem-stream: 64 KiB body via next() drain — every chunk freed" {
-        // Forces many writeCallback invocations (one per chunk) which
-        // each call allocator.dupe. If SharedState.deinit forgets to drain
-        // the queue, every leaked chunk is reported by testing.allocator.
+        // Forces many writeCallback invocations (one per chunk) which each call allocator.dupe. If SharedState.deinit forgets to drain the queue, every leaked chunk is reported by testing.allocator.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -402,10 +326,7 @@ const memory_leak_tests = struct {
     }
 
     test "mem-stream: 404 response — no chunks, headers freed" {
-        // Server returns 404 immediately. Headers list is populated by
-        // headerCallback (heap-allocated name + value per header). The
-        // empty body means the queue stays empty, but headers / url_buf /
-        // method_buf / slist all still need cleanup.
+        // Server returns 404 immediately. Headers list is populated by headerCallback (heap-allocated name + value per header). The empty body means the queue stays empty, but headers / url_buf / method_buf / slist all still need cleanup.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -449,11 +370,7 @@ const memory_leak_tests = struct {
     }
 
     test "mem-stream: connection-refused on openStream — no leak" {
-        // Subtle: `openStream` returns OK immediately because `Thread.spawn`
-        // succeeds before any I/O happens. The connection failure is
-        // asynchronous — reported via `stream.next()` returning the error.
-        // The caller MUST therefore call `stream.deinit()` in BOTH the
-        // success and failure paths. This test pins that contract.
+        // Subtle: `openStream` returns OK immediately because `Thread.spawn` succeeds before any I/O happens. The connection failure is asynchronous — reported via `stream.next()` returning the error. The caller MUST therefore call `stream.deinit()` in BOTH the success and failure paths. This test pins that contract.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -461,17 +378,12 @@ const memory_leak_tests = struct {
         defer client.deinit();
 
         var stream = client.openStream(io, .{ .method = .GET, .url = "http://127.0.0.1:1/" }, .{ .timeout_ms = 2_000 }) catch |err| switch (err) {
-            error.ConnectionRefused,
-            error.ConnectionTimeout,
-            error.OperationTimedOut,
-            error.DnsError => return,
+            error.ConnectionRefused, error.ConnectionTimeout, error.OperationTimedOut, error.DnsError => return,
             else => return err,
         };
         defer stream.deinit();
 
-        // Drain whatever the worker produced so deinit doesn't block on
-        // an idle consumer. The connection-refused path normally returns
-        // an error from stream.next() rather than chunks.
+        // Drain whatever the worker produced so deinit doesn't block on an idle consumer. The connection-refused path normally returns an error from stream.next() rather than chunks.
         drain: while (true) {
             const next = stream.next() catch break :drain;
             if (next) |chunk| allocator.free(chunk) else break :drain;
@@ -479,9 +391,7 @@ const memory_leak_tests = struct {
     }
 
     test "mem-stream: POST with body + 3 headers — body survives via caller" {
-        // POST body is a borrowed slice (req.body.ptr passed to libcurl).
-        // The caller (this test) MUST keep the body alive until stream.deinit
-        // joins the worker. Verifies the standard pattern doesn't leak.
+        // POST body is a borrowed slice (req.body.ptr passed to libcurl). The caller (this test) MUST keep the body alive until stream.deinit joins the worker. Verifies the standard pattern doesn't leak.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -516,8 +426,7 @@ const memory_leak_tests = struct {
     }
 
     test "mem-stream: 50 sequential openStream/deinit cycles" {
-        // Sustained-pressure check. If the queue mutex or any slist entry
-        // leaks, it shows up as a small leak × 50 iterations.
+        // Sustained-pressure check. If the queue mutex or any slist entry leaks, it shows up as a small leak × 50 iterations.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
@@ -582,10 +491,7 @@ const memory_leak_tests = struct {
     }
 
     test "mem-stream: scanner.next() returning null with non-empty carry — final line freed" {
-        // When the worker finishes with bytes still in `carry` (no trailing
-        // newline), StreamScanner.next returns the final partial line via
-        // `self.line_buf`. After deinit, both carry and line_buf arrays are
-        // freed by ArrayList.deinit.
+        // When the worker finishes with bytes still in `carry` (no trailing newline), StreamScanner.next returns the final partial line via `self.line_buf`. After deinit, both carry and line_buf arrays are freed by ArrayList.deinit.
         const allocator = testing.allocator;
         const io = std.testing.io;
 
