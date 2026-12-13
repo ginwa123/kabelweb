@@ -6,24 +6,24 @@ const log = @import("../log.zig");
 pub const socket = posix.system;
 
 pub const winsock = if (builtin.os.tag == .windows) struct {
-    extern "ws2_32" fn WSAStartup(wVersionRequested: c_ushort, wsaData: *WSADATA) callconv(.c) c_int;
-    extern "ws2_32" fn WSACleanup() callconv(.c) c_int;
-    extern "ws2_32" fn WSASocketW(af: c_int, sock_type: c_int, protocol: c_int, protocol_info: ?*anyopaque, group: c_uint, flags: c_uint) callconv(.c) c_int;
-    extern "ws2_32" fn closesocket(sockfd: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn shutdown(sockfd: c_int, how: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn bind(sockfd: c_int, addr: ?*const anyopaque, addrlen: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn listen(sockfd: c_int, backlog: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn accept(sockfd: c_int, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.c) c_int;
-    extern "ws2_32" fn recv(sockfd: c_int, buf: ?*anyopaque, len: c_int, flags: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn send(sockfd: c_int, buf: ?*const anyopaque, len: c_int, flags: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: ?*const anyopaque, optlen: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn getpeername(sockfd: c_int, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn WSAStartup(wVersionRequested: c_ushort, wsaData: *WSADATA) callconv(.c) c_int;
+    pub extern "ws2_32" fn WSACleanup() callconv(.c) c_int;
+    pub extern "ws2_32" fn WSASocketW(af: c_int, sock_type: c_int, protocol: c_int, protocol_info: ?*anyopaque, group: c_uint, flags: c_uint) callconv(.c) c_int;
+    pub extern "ws2_32" fn closesocket(sockfd: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn shutdown(sockfd: c_int, how: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn bind(sockfd: c_int, addr: ?*const anyopaque, addrlen: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn listen(sockfd: c_int, backlog: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn accept(sockfd: c_int, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn recv(sockfd: c_int, buf: ?*anyopaque, len: c_int, flags: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn send(sockfd: c_int, buf: ?*const anyopaque, len: c_int, flags: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn setsockopt(sockfd: c_int, level: c_int, optname: c_int, optval: ?*const anyopaque, optlen: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn getpeername(sockfd: c_int, addr: ?*anyopaque, addrlen: ?*c_int) callconv(.c) c_int;
 
-    const WSADATA = [400]u8;
-    const SOL_SOCKET: c_int = 0xffff;
-    const SO_EXCLUSIVEADDRUSE: c_int = -5;
-    const WSA_FLAG_NO_HANDLE_INHERIT: c_uint = 0x80;
-    const INVALID_SOCKET: c_int = -1;
+    pub const WSADATA = [400]u8;
+    pub const SOL_SOCKET: c_int = 0xffff;
+    pub const SO_EXCLUSIVEADDRUSE: c_int = -5;
+    pub const WSA_FLAG_NO_HANDLE_INHERIT: c_uint = 0x80;
+    pub const INVALID_SOCKET: c_int = -1;
 } else struct {};
 
 var wsa_init_lock: std.atomic.Mutex = .unlocked;

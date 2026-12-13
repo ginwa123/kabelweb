@@ -6,14 +6,14 @@ const is_linux = builtin.os.tag == .linux;
 
 /// Windows-only Winsock 2 externs. `send()` and `setsockopt()` are the functions we actually call from sse_manager.zig on Windows (see `sendAll` / `setFdSendTimeout`), but the surrounding struct mirrors the convention in `http_server.zig` so future Windows-specific call sites can extend it (recv, etc.) without re-declaring the DLL imports. `kernel32.dll` and `ws2_32.dll` import libraries are shipped with Zig's MinGW toolchain, so this just-works without a manual `linkSystemLibrary` call. The struct is empty on non-Windows so non-Windows builds don't link ws2_32.
 pub const winsock = if (is_windows) struct {
-    extern "ws2_32" fn send(
+    pub extern "ws2_32" fn send(
         sockfd: c_int,
         buf: [*]const u8,
         len: c_int,
         flags: c_int,
     ) callconv(.c) c_int;
-    extern "ws2_32" fn closesocket(sockfd: c_int) callconv(.c) c_int;
-    extern "ws2_32" fn setsockopt(
+    pub extern "ws2_32" fn closesocket(sockfd: c_int) callconv(.c) c_int;
+    pub extern "ws2_32" fn setsockopt(
         sockfd: c_int,
         level: c_int,
         optname: c_int,
