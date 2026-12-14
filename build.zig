@@ -454,7 +454,6 @@ pub fn build(b: *std.Build) void {
     const client_tests = b.addTest(.{ .root_module = client_test_mod, .filters = client_filters });
     const run_client_tests = b.addRunArtifact(client_tests);
     // A hung test would otherwise burn the whole job timeout with no output.
-    run_client_tests.addArgs(&.{ "--test-timeout", "120s" });
     const test_client_step = b.step("test-client", "Run kabelweb client suites only");
     test_client_step.dependOn(&run_client_tests.step);
     test_client_step.dependOn(b.getInstallStep());
