@@ -456,9 +456,9 @@ test "a body below the minimum size is left untouched" {
     try testing.expect(!try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
     try testing.expectEqualStrings(&small, resp.body);
 
-    var lowered = f.typed(200, small, "text/html");
+    var lowered = f.typed(200, &small, "text/html");
     try testing.expect(try maybeCompressWith(f.allocator(), &lowered, "gzip", .{ .min_bytes = 64 }, f.ws));
-    try testing.expectEqualStrings(small, try gunzip(f.allocator(), lowered.body));
+    try testing.expectEqualStrings(&small, try gunzip(f.allocator(), lowered.body));
 }
 
 test "a response without a content-type is left untouched" {

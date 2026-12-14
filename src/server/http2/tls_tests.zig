@@ -646,7 +646,7 @@ const tls_tests = struct {
         const too_long = repeat.str("x", 256);
         try testing.expectError(
             error.InvalidAlpnProtocol,
-            tls.Ctx.init(alloc, "/tmp/cert.pem", "/tmp/key.pem", &.{too_long}),
+            tls.Ctx.init(alloc, "/tmp/cert.pem", "/tmp/key.pem", &.{too_long[0..]}),
         );
     }
 

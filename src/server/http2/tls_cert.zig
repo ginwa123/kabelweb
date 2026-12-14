@@ -598,9 +598,9 @@ const tls_cert_tests = struct {
         };
         defer SSL_CTX_free(ctx);
 
-        const cert_z = try alloc.dupeZ(u8, paths.cert_pem);
+        const cert_z = try alloc.dupeSentinel(u8, paths.cert_pem, 0);
         defer alloc.free(cert_z);
-        const key_z = try alloc.dupeZ(u8, paths.key_pem);
+        const key_z = try alloc.dupeSentinel(u8, paths.key_pem, 0);
         defer alloc.free(key_z);
 
         // A malformed DER fails here: OpenSSL parses the certificate fully.
