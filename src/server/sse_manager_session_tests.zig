@@ -136,8 +136,8 @@ const test_session_lifecycle_tests = struct {
         }
 
         const session = "race_session";
-        const c1: [16]u8 = .{0xA1} ** 16;
-        const c2: [16]u8 = .{0xB2} ** 16;
+        const c1: [16]u8 = @splat(0xA1);
+        const c2: [16]u8 = @splat(0xB2);
 
         var list = std.ArrayListUnmanaged([16]u8).empty;
         try list.append(a, c1);
@@ -193,7 +193,7 @@ const test_session_lifecycle_tests = struct {
             errdefer a.free(key);
             try pre_seeded_keys.append(a, key);
             var list = std.ArrayListUnmanaged([16]u8).empty;
-            const client: [16]u8 = .{seed_idx} ** 16;
+            const client: [16]u8 = @splat(seed_idx);
             seed_idx +%= 1;
             try list.append(a, client);
             try map.put(a, key, list);
@@ -231,11 +231,11 @@ const test_session_lifecycle_tests = struct {
                 // The other half, re-add a fresh client.
                 const byte: u8 = @truncate(@as(usize, @intCast(w)));
                 if (map.getPtr(key)) |list| {
-                    const client_id: [16]u8 = .{byte} ** 16;
+                    const client_id: [16]u8 = @splat(byte);
                     try list.append(a, client_id);
                 } else {
                     var list = std.ArrayListUnmanaged([16]u8).empty;
-                    const client_id: [16]u8 = .{byte} ** 16;
+                    const client_id: [16]u8 = @splat(byte);
                     try list.append(a, client_id);
                     try map.put(a, key, list);
                 }

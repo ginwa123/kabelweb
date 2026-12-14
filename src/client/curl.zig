@@ -2,9 +2,7 @@
 
 const std = @import("std");
 
-pub const C = @cImport({
-    @cInclude("curl/curl.h");
-});
+pub const C = @import("curl");
 
 /// Aliases for the C functions/types we use. Re-exporting them here keeps the call surface small and makes future swaps to manual `extern "c"` declarations a one-file change.
 pub const init = C.curl_global_init;

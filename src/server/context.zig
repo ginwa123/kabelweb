@@ -177,7 +177,6 @@ const context_tests = struct {
     // Tests for the per-request Context value bag and its HttpResponse redirectWithContext integration. Tests are written FIRST (TDD); impl in context.zig is the smallest change that turns each test green.
     const context_mod = @import("context.zig");
 
-
     const expect = std.testing.expect;
     const expectEqual = std.testing.expectEqual;
     const expectEqualStrings = std.testing.expectEqualStrings;

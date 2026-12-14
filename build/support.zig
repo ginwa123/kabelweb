@@ -41,8 +41,8 @@ pub fn generateStubLibcurlWindows(b: *std.Build, target_dir: []const u8) void {
     const zig_exe = b.graph.zig_exe;
     // Package directory: b.path("") resolves to <package_dir>. The cmd.exe invocations below all set cwd to this directory so that relative paths (target_dir = "vendor/curl/windows-amd64", stub_src_dir = "scripts") resolve against the package root, matching where b.path() places files for the consumer's link line.
     const pkg_dir_bs = blk: {
-        // b.build_root.path is the absolute package directory for this dependency's build.zig. Strip leading "./" if present.
-        var path: []const u8 = b.build_root.path orelse ".";
+        // b.root is the absolute package directory for this dependency's build.zig. Strip leading "./" if present.
+        var path: []const u8 = b.root.joinString(b.allocator, "") catch ".";
         if (std.mem.startsWith(u8, path, "./")) path = path[2..];
         const buf = b.allocator.alloc(u8, path.len) catch @panic("OOM");
         @memcpy(buf, path);

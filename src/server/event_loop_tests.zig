@@ -1,4 +1,5 @@
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const builtin = @import("builtin");
 const log = @import("../log.zig");
 
@@ -168,7 +169,7 @@ const event_loop_tests = struct {
         var it = req.headers.iterator();
         while (it.next()) |e| {
             if (std.ascii.eqlIgnoreCase(e.key_ptr.*, "connection") and
-                std.ascii.indexOfIgnoreCase(e.value_ptr.*, "close") != null)
+                repeat.indexOfIgnoreCase(e.value_ptr.*, "close") != null)
             {
                 want_close = true;
                 break;

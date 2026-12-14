@@ -99,7 +99,6 @@ const flow_control_tests = struct {
     const fc = @import("flow_control.zig");
     const testing = std.testing;
 
-
     test "allowed() clamps the request to the remaining window" {
         var w = Window.init(65_535);
 

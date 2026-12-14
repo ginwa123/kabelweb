@@ -4,7 +4,7 @@
 
 Unified Zig web-framework library: a pure-Zig HTTP **server** plus a
 libcurl-backed HTTP **client** in one package. Zero Zig dependencies,
-Zig `0.16.0` minimum.
+Zig `0.17.0` minimum.
 
 ```zig
 const kabelweb = @import("kabelweb");
@@ -154,7 +154,7 @@ scripts/
 
 ## Requirements / Install
 
-Minimum **Zig 0.16.0** (`build.zig.zon`, zero Zig deps). No other Zig packages needed.
+Minimum **Zig 0.17.0** (`build.zig.zon`, zero Zig deps). No other Zig packages needed.
 
 System libs are probed first (pure-Zig `fileExists`, no shell). When the host has
 **all three** (`libcurl` + `libssl` + `libcrypto`) and target == host, system libs are

@@ -23,7 +23,7 @@ const max_nodes = 2 * 257 + 2;
 /// Build the decoding trie from the RFC table. Codes are stored MSB-first: bit `bits-1` is the first bit seen on the wire.
 fn buildTree() [max_nodes]HuffNode {
     @setEvalBranchQuota(200_000);
-    var nodes = [_]HuffNode{.{}} ** max_nodes;
+    var nodes: [max_nodes]HuffNode = @splat(.{});
     var used: u16 = 1; // node 0 is the root
     for (tables.huffman_codes, 0..) |hc, sym| {
         var cur: u16 = 0;

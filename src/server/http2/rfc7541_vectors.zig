@@ -40,13 +40,13 @@ pub const integer_vectors = [_]IntegerVector{
 };
 
 const bv_0_0 = Pair{ .name = "custom-key", .value = "custom-header" };
-const bv_0_expected = [_]Pair{ bv_0_0 };
+const bv_0_expected = [_]Pair{bv_0_0};
 const bv_1_0 = Pair{ .name = ":path", .value = "/sample/path" };
-const bv_1_expected = [_]Pair{ bv_1_0 };
+const bv_1_expected = [_]Pair{bv_1_0};
 const bv_2_0 = Pair{ .name = "password", .value = "secret" };
-const bv_2_expected = [_]Pair{ bv_2_0 };
+const bv_2_expected = [_]Pair{bv_2_0};
 const bv_3_0 = Pair{ .name = ":method", .value = "GET" };
-const bv_3_expected = [_]Pair{ bv_3_0 };
+const bv_3_expected = [_]Pair{bv_3_0};
 
 pub const block_vectors = [_]BlockVector{
     .{ .name = "C.2.1 (4096 octet table)", .table_size = 4096, .block = "\x40\x0a\x63\x75\x73\x74\x6f\x6d\x2d\x6b\x65\x79\x0d\x63\x75\x73\x74\x6f\x6d\x2d\x68\x65\x61\x64\x65\x72", .expected = &bv_0_expected },

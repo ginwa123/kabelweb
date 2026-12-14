@@ -25,7 +25,7 @@ pub fn decodeHeader(buf: []const u8) Error!Header {
     if (buf.len < constants.frame_header_len) return error.IncompleteFrame;
     return .{
         .length = std.mem.readInt(u24, buf[0..3], .big),
-        .type = @enumFromInt(buf[3]),
+        .type = @fromBackingInt(@intCast(buf[3])),
         .flags = buf[4],
         .stream_id = std.mem.readInt(u32, buf[5..9], .big) & ~reserved_bit,
     };
@@ -39,7 +39,7 @@ pub fn encodeHeader(h: Header, out: *[constants.frame_header_len]u8) Error!void 
     if (h.stream_id > std.math.maxInt(u31)) return error.ProtocolError;
 
     std.mem.writeInt(u24, out[0..3], @intCast(h.length), .big);
-    out[3] = @intFromEnum(h.type);
+    out[3] = @backingInt(h.type);
     out[4] = h.flags;
     std.mem.writeInt(u32, out[5..9], h.stream_id, .big);
 }
@@ -100,7 +100,7 @@ pub fn writeFrame(alloc: std.mem.Allocator, out: *std.ArrayList(u8), h: Header, 
 
 pub fn rstStreamPayload(code: constants.ErrorCode) [4]u8 {
     var out: [4]u8 = undefined;
-    std.mem.writeInt(u32, &out, @intFromEnum(code), .big);
+    std.mem.writeInt(u32, &out, @backingInt(code), .big);
     return out;
 }
 
@@ -108,7 +108,7 @@ pub fn goawayPayload(last_stream_id: u32, code: constants.ErrorCode) [8]u8 {
     var out: [8]u8 = undefined;
     // Last-Stream-ID is a 31-bit field; the reserved bit must be zero (RFC 9113 §6.8).
     std.mem.writeInt(u32, out[0..4], last_stream_id & ~reserved_bit, .big);
-    std.mem.writeInt(u32, out[4..8], @intFromEnum(code), .big);
+    std.mem.writeInt(u32, out[4..8], @backingInt(code), .big);
     return out;
 }
 
@@ -235,7 +235,7 @@ const frame_tests = struct {
 
     test "decode enforces the advertised max_frame_size" {
         // 41 octets total: a 32-octet payload that is fully present.
-        var wire = [_]u8{0} ** (constants.frame_header_len + 32);
+        var wire: [constants.frame_header_len + 32]u8 = @splat(0);
         wire[2] = 32;
         wire[8] = 1;
 
@@ -251,7 +251,7 @@ const frame_tests = struct {
     }
 
     test "decode: announced length beyond the buffer is IncompleteFrame" {
-        var wire = [_]u8{0} ** (constants.frame_header_len + 8);
+        var wire: [constants.frame_header_len + 8]u8 = @splat(0);
         wire[2] = 8; // claims 8 payload octets
 
         // Only 4 of the 8 payload octets have arrived.

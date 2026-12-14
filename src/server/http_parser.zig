@@ -53,9 +53,9 @@ pub const HttpRequest = struct {
         }
 
         var result: T = .{};
-        inline for (@typeInfo(T).@"struct".fields) |field| {
-            if (map.get(field.name)) |raw_value| {
-                @field(result, field.name) = try allocator.dupe(u8, raw_value);
+        inline for (@typeInfo(T).@"struct".field_names) |field_name| {
+            if (map.get(field_name)) |raw_value| {
+                @field(result, field_name) = try allocator.dupe(u8, raw_value);
             }
         }
         return result;

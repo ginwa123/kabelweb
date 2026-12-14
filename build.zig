@@ -87,6 +87,36 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // Zig 0.17 removed @cImport: translate curl/curl.h into an imported module.
+    const curl_translate = b.addTranslateC(.{
+        .root_source_file = b.path("src/curl_c.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    curl_translate.addIncludePath(.{ .cwd_relative = "/usr/include" });
+    curl_translate.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/curl/include" });
+    curl_translate.addIncludePath(.{ .cwd_relative = "/opt/homebrew/opt/openssl@3/include" });
+    curl_translate.addIncludePath(.{ .cwd_relative = "C:/vcpkg/installed/x64-windows/include" });
+    const curl_vendor_subdir: []const u8 = switch (target.result.os.tag) {
+        .linux => switch (target.result.cpu.arch) {
+            .x86_64 => "linux-x86_64",
+            .aarch64 => "linux-aarch64",
+            else => "",
+        },
+        .macos => switch (target.result.cpu.arch) {
+            .aarch64 => "macos-arm64",
+            .x86_64 => "macos-x86_64",
+            else => "",
+        },
+        .windows => "windows-amd64",
+        else => "",
+    };
+    if (curl_vendor_subdir.len > 0) {
+        curl_translate.addIncludePath(b.path(b.fmt("vendor/curl/{s}/include", .{curl_vendor_subdir})));
+    }
+    const curl_mod = curl_translate.createModule();
+
     // Tests are colocated with the implementation: every `src/**/*.zig` file carries its own `test { ... }` blocks (the former `*_test.zig` files were merged into them and deleted), and `src/root.zig` imports each test-owning file in its `test {}` block so the runner can reach them. All four test steps compile that same root and differ only in the test-name filter + environment (see the step wiring below): test        → everything, incl. the 2×60 s SSE soaks (KABELWEB_SOAK=1) test-fast   → everything except the soaks (they self-skip) test-server → `server.` prefixed test names only test-client → `client.` prefixed test names only
     const test_mod = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
@@ -130,6 +160,10 @@ pub fn build(b: *std.Build) void {
     });
     demo_test_mod.linkSystemLibrary("c", .{});
     demo_test_mod.link_libc = true;
+
+    for ([_]*std.Build.Module{ mod, test_mod, fast_test_mod, server_test_mod, client_test_mod, demo_test_mod }) |m| {
+        m.addImport("curl", curl_mod);
+    }
 
     // Example binaries (living docs — see src/examples/). The server demo serves the landing page + SSE/WS/template routes; the client smoke CLI fires one request. Both consume the lib via `@import("kabelweb")` (same as any external user) and join the link wiring loop below.
     const server_demo_exe = b.addExecutable(.{
@@ -183,9 +217,6 @@ pub fn build(b: *std.Build) void {
     const run_cmd = b.addRunArtifact(server_demo_exe);
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
 
     // Universal: libc is required by every libcurl binding + cimport.
     mod.linkSystemLibrary("c", .{});
@@ -265,7 +296,7 @@ pub fn build(b: *std.Build) void {
             // Link the prebuilt vendored archive directly into every consumer. addObjectFile embeds the .a symbols in the consumer's link line (no separate -L/-l needed — Zig's linker resolves the archive's undefined symbols at consumer link time). Linux + macOS archives are FAT builds: curl + libssl + libcrypto objects merged in one .a (scripts/build-vendor-curl.sh), so we do NOT also link ssl/crypto. The Windows archive is a real libcurl too, built by `scripts/build-vendor-curl-windows.sh` for `x86_64-windows-gnu` with **Schannel** as its only TLS backend — no OpenSSL at all — and every optional dependency switched off. That combination is what makes it linkable here: its remaining undefined symbols are Win32 system libraries, which Zig's bundled mingw-w64 already ships (see the Windows link list below). The archive is committed to the repository because kabelweb is consumed by URL + hash: an archive that is not in git does not exist for a consumer.
             const archive_rel = b.fmt("{s}/lib/libcurl.a", .{target_dir});
             const libcurl_a = b.path(archive_rel);
-            const pkg_dir = b.build_root.path orelse ".";
+            const pkg_dir = b.root.joinString(b.allocator, "") catch ".";
             const have_archive = fileExists(b.fmt("{s}/{s}", .{ pkg_dir, archive_rel }));
 
             // A STATICALLY linked libcurl must be told so: without this, curl.h declares every entry point `__declspec(dllimport)` on Windows and the link dies on undefined `__imp_curl_easy_init` / `__imp_curl_easy_perform`.
@@ -422,6 +453,7 @@ pub fn build(b: *std.Build) void {
     const client_filters: []const []const u8 = if (test_filter.len > 0) test_filters else &.{"client."};
     const client_tests = b.addTest(.{ .root_module = client_test_mod, .filters = client_filters });
     const run_client_tests = b.addRunArtifact(client_tests);
+    // A hung test would otherwise burn the whole job timeout with no output.
     const test_client_step = b.step("test-client", "Run kabelweb client suites only");
     test_client_step.dependOn(&run_client_tests.step);
     test_client_step.dependOn(b.getInstallStep());

@@ -61,25 +61,25 @@ pub fn decode(payload: []const u8) Error!Settings {
 
         // Unknown identifiers MUST be ignored (§6.5.2) — peers legitimately send extensions, and a new draft must not kill the connection.
         switch (id) {
-            @intFromEnum(constants.SettingId.header_table_size) => s.header_table_size = value,
-            @intFromEnum(constants.SettingId.enable_push) => {
+            @backingInt(constants.SettingId.header_table_size) => s.header_table_size = value,
+            @backingInt(constants.SettingId.enable_push) => {
                 if (value > 1) return error.ProtocolError;
                 s.enable_push = value == 1;
             },
-            @intFromEnum(constants.SettingId.max_concurrent_streams) => s.max_concurrent_streams = value,
-            @intFromEnum(constants.SettingId.initial_window_size) => {
+            @backingInt(constants.SettingId.max_concurrent_streams) => s.max_concurrent_streams = value,
+            @backingInt(constants.SettingId.initial_window_size) => {
                 // Values above 2^31-1 would make flow-control arithmetic overflow; RFC 9113 §6.5.2 makes them a protocol error.
                 if (@as(i64, value) > constants.max_window_size) return error.ProtocolError;
                 s.initial_window_size = value;
             },
-            @intFromEnum(constants.SettingId.max_frame_size) => {
+            @backingInt(constants.SettingId.max_frame_size) => {
                 // The peer picks the frame size *we* must use, within the protocol's fixed bounds.
                 if (value < constants.default_max_frame_size or value > constants.max_allowed_frame_size) {
                     return error.ProtocolError;
                 }
                 s.max_frame_size = value;
             },
-            @intFromEnum(constants.SettingId.max_header_list_size) => s.max_header_list_size = value,
+            @backingInt(constants.SettingId.max_header_list_size) => s.max_header_list_size = value,
             else => {},
         }
     }
@@ -114,7 +114,7 @@ pub fn encodeOurs(alloc: std.mem.Allocator, out: *std.ArrayList(u8)) !void {
 
 fn encodeEntry(alloc: std.mem.Allocator, out: *std.ArrayList(u8), id: constants.SettingId, value: u32) !void {
     var entry: [entry_len]u8 = undefined;
-    std.mem.writeInt(u16, entry[0..2], @intFromEnum(id), .big);
+    std.mem.writeInt(u16, entry[0..2], @backingInt(id), .big);
     std.mem.writeInt(u32, entry[2..6], value, .big);
     try out.appendSlice(alloc, &entry);
 }

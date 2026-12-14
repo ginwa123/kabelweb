@@ -5,14 +5,15 @@ pub const request_storage_bytes = 2 * 1024;
 // Each slab owns a standard fixed-buffer allocator with arena spill.
 pub const RequestSlab = struct {
     fallback: std.heap.ArenaAllocator,
-    fixed: std.heap.StackFallbackAllocator(request_storage_bytes),
+    buffer: [request_storage_bytes]u8 = undefined,
+    fixed: std.heap.BufferFirstAllocator,
     request_allocator: std.mem.Allocator,
     in_use: bool = false,
 
     pub fn init(self: *RequestSlab, alloc: std.mem.Allocator) void {
         self.fallback = std.heap.ArenaAllocator.init(alloc);
-        self.fixed = std.heap.stackFallback(request_storage_bytes, self.fallback.allocator());
-        self.request_allocator = self.fixed.get();
+        self.fixed = std.heap.BufferFirstAllocator.init(&self.buffer, self.fallback.allocator());
+        self.request_allocator = self.fixed.allocator();
         self.in_use = false;
     }
 

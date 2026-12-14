@@ -207,7 +207,7 @@ fn encodeFrameOwned(allocator: std.mem.Allocator, opcode: Opcode, payload: []con
     errdefer buf.deinit(allocator);
 
     // First byte: FIN=1, opcode
-    try buf.append(allocator, @as(u8, 0x80) | @intFromEnum(opcode));
+    try buf.append(allocator, @as(u8, 0x80) | @backingInt(opcode));
 
     // Second byte: MASK=0, payload_len
     const plen = payload.len;
@@ -281,7 +281,6 @@ const websocket_manager_tests = struct {
 
     const ws_manager = @import("websocket_manager.zig");
 
-
     // ============================================================================ Counting writer — used to verify that broadcast / sendToClient dispatch the right number of writes. ============================================================================
 
     const CountingWriter = struct {
@@ -343,7 +342,7 @@ const websocket_manager_tests = struct {
         const mgr = try ws_manager.WsManager.init(testing.allocator, testing.allocator, undefined);
         defer mgr.destroy();
 
-        var bogus: [16]u8 = .{0} ** 16;
+        var bogus: [16]u8 = @splat(0);
         try testing.expectError(error.ClientNotFound, mgr.sendToClient(&bogus, "x"));
     }
 

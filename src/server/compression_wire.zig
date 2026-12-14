@@ -1,6 +1,7 @@
 //! Socket-level proof that gzip reaches the wire; the unit tests live in compression.zig.
 
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const http_server = @import("http_server.zig");
 const event_loop = @import("event_loop.zig");
 const compression = @import("compression.zig");
@@ -8,7 +9,7 @@ const test_tcp = @import("test_tcp.zig");
 
 /// A JSON body comfortably over `compression.default_min_bytes`.
 const json_body = "{\"users\":[" ++
-    ("{\"id\":1,\"name\":\"ada\",\"role\":\"member\"}," ** 20) ++
+    repeat.str("{\"id\":1,\"name\":\"ada\",\"role\":\"member\"},", 20) ++
     "{\"id\":21,\"name\":\"grace\",\"role\":\"member\"}]}";
 
 fn usersHandler(
@@ -98,7 +99,7 @@ test "a json route is gzipped for an accepting client and identity for one witho
     const gzipped_body = bodyOf(gzipped);
 
     try std.testing.expect(std.mem.indexOf(u8, gzipped_head, "Content-Encoding: gzip") != null);
-    try std.testing.expect(std.ascii.indexOfIgnoreCase(gzipped_head, "accept-encoding") != null);
+    try std.testing.expect(repeat.indexOfIgnoreCase(gzipped_head, "accept-encoding") != null);
     try std.testing.expectEqual(gzipped_body.len, try event_loop.parseContentLength(gzipped_head));
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x1f, 0x8b }, gzipped_body[0..2]);
     try std.testing.expect(gzipped_body.len < json_body.len);

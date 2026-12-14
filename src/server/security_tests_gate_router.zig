@@ -188,7 +188,7 @@ test "preGateCheck: oversized body → block_body_too_large" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var req = gateReq(arena.allocator(), "POST", "https://ginwa.site");
-    req.body = "x" ** 2048;
+    req.body = &@as([2048]u8, @splat('x'));
 
     const cfg = security.CORSConfig{ .enabled = true, .allowed_origins = &.{"ginwa.site"} };
     const result = try security.preGateCheck(&req, cfg, 1024);
@@ -240,7 +240,7 @@ test "preGateCheck: oversized body blocked even when CORS is DISABLED" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var req = gateReq(arena.allocator(), "POST", null);
-    req.body = "x" ** 2048;
+    req.body = &@as([2048]u8, @splat('x'));
 
     const result = try security.preGateCheck(&req, .{ .enabled = false }, 1024);
     try testing.expectEqual(security.PreGateResult.block_body_too_large, result);
@@ -272,7 +272,7 @@ test "GinwaServer.max_body_bytes defaults to UNLIMITED (opt-in cap)" {
 
     // And with that default, an arbitrarily large body passes the gate.
     var req = gateReq(arena.allocator(), "POST", null);
-    req.body = "x" ** 4096;
+    req.body = &@as([4096]u8, @splat('x'));
     const result = try security.preGateCheck(&req, .{ .enabled = false }, server.max_body_bytes);
     try testing.expect(result == .pass);
 }

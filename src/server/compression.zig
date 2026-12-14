@@ -1,6 +1,7 @@
 //! gzip response compression (RFC 1952) over std.compress.flate, no dependencies.
 
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const flate = std.compress.flate;
 const http_parser = @import("http_parser.zig");
 
@@ -42,10 +43,8 @@ pub const Pool = struct {
     /// How many compressions may run at once; past this a response stays identity.
     pub const capacity: usize = 8;
 
-    slots: [capacity]?*Workspace = [_]?*Workspace{null} ** capacity,
-    busy: [capacity]std.atomic.Value(bool) = [_]std.atomic.Value(bool){
-        std.atomic.Value(bool).init(false),
-    } ** capacity,
+    slots: [capacity]?*Workspace = @splat(null),
+    busy: [capacity]std.atomic.Value(bool) = @splat(std.atomic.Value(bool).init(false)),
 
     /// Borrow a workspace for the duration of one compression; null when all busy.
     pub fn acquire(self: *Pool, allocator: std.mem.Allocator) ?Lease {
@@ -204,7 +203,7 @@ pub fn maybeCompressWith(
     if (headerValue(&resp.headers, "content-range") != null) return false;
     if (headerValue(&resp.headers, "transfer-encoding") != null) return false;
     if (headerValue(&resp.headers, "cache-control")) |cache_control| {
-        if (std.ascii.indexOfIgnoreCase(cache_control, "no-transform") != null) return false;
+        if (repeat.indexOfIgnoreCase(cache_control, "no-transform") != null) return false;
     }
     const content_type = headerValue(&resp.headers, "content-type") orelse return false;
     if (!isCompressibleType(content_type)) return false;
@@ -255,7 +254,7 @@ fn appendVary(headers: *Headers, allocator: std.mem.Allocator, token: []const u8
         try headers.put("Vary", token);
         return;
     };
-    if (std.ascii.indexOfIgnoreCase(existing, token) != null) return;
+    if (repeat.indexOfIgnoreCase(existing, token) != null) return;
     const merged = try std.fmt.allocPrint(allocator, "{s}, {s}", .{ existing, token });
     dropHeader(headers, "vary");
     try headers.put("Vary", merged);
@@ -388,7 +387,7 @@ test "a compressed response varies on accept-encoding" {
     var resp = f.json(sample_json);
     try testing.expect(try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
     const vary = headerValue(&resp.headers, "vary").?;
-    try testing.expect(std.ascii.indexOfIgnoreCase(vary, "accept-encoding") != null);
+    try testing.expect(repeat.indexOfIgnoreCase(vary, "accept-encoding") != null);
 }
 
 test "an existing vary header keeps its value and gains accept-encoding" {
@@ -406,7 +405,7 @@ test "an html page is compressed" {
     defer f.deinit();
 
     const html = "<html><body><h1>kabelweb</h1>" ++
-        ("<p>the reactor serves this page</p>" ** 20) ++
+        repeat.str("<p>the reactor serves this page</p>", 20) ++
         "</body></html>";
     var resp = f.typed(200, html, "text/html; charset=utf-8");
 
@@ -452,14 +451,14 @@ test "a body below the minimum size is left untouched" {
     var f = try Fixture.init();
     defer f.deinit();
 
-    const small = "<p>hello world</p>" ** 24;
-    var resp = f.typed(200, small, "text/html");
+    const small = repeat.str("<p>hello world</p>", 24);
+    var resp = f.typed(200, &small, "text/html");
     try testing.expect(!try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
-    try testing.expectEqualStrings(small, resp.body);
+    try testing.expectEqualStrings(&small, resp.body);
 
-    var lowered = f.typed(200, small, "text/html");
+    var lowered = f.typed(200, &small, "text/html");
     try testing.expect(try maybeCompressWith(f.allocator(), &lowered, "gzip", .{ .min_bytes = 64 }, f.ws));
-    try testing.expectEqualStrings(small, try gunzip(f.allocator(), lowered.body));
+    try testing.expectEqualStrings(&small, try gunzip(f.allocator(), lowered.body));
 }
 
 test "a response without a content-type is left untouched" {

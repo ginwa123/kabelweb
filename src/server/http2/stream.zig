@@ -268,7 +268,6 @@ const stream_tests = struct {
     const stream = @import("stream.zig");
     const testing = std.testing;
 
-
     /// The windows a driver would hand a brand-new stream: whatever the connection windows currently are (RFC 9113 §6.9.2 — a new stream starts at the current INITIAL_WINDOW_SIZE, not at its default).
     const peer_send_window: i64 = constants.default_initial_window_size; // 65535, what we may send
     const our_recv_window: i64 = constants.our_initial_window_size; // 1 MiB, what the peer may send
