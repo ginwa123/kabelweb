@@ -203,7 +203,7 @@ pub fn maybeCompressWith(
     if (headerValue(&resp.headers, "content-range") != null) return false;
     if (headerValue(&resp.headers, "transfer-encoding") != null) return false;
     if (headerValue(&resp.headers, "cache-control")) |cache_control| {
-        if (std.ascii.indexOfIgnoreCase(cache_control, "no-transform") != null) return false;
+        if (repeat.indexOfIgnoreCase(cache_control, "no-transform") != null) return false;
     }
     const content_type = headerValue(&resp.headers, "content-type") orelse return false;
     if (!isCompressibleType(content_type)) return false;
@@ -254,7 +254,7 @@ fn appendVary(headers: *Headers, allocator: std.mem.Allocator, token: []const u8
         try headers.put("Vary", token);
         return;
     };
-    if (std.ascii.indexOfIgnoreCase(existing, token) != null) return;
+    if (repeat.indexOfIgnoreCase(existing, token) != null) return;
     const merged = try std.fmt.allocPrint(allocator, "{s}, {s}", .{ existing, token });
     dropHeader(headers, "vary");
     try headers.put("Vary", merged);
@@ -387,7 +387,7 @@ test "a compressed response varies on accept-encoding" {
     var resp = f.json(sample_json);
     try testing.expect(try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
     const vary = headerValue(&resp.headers, "vary").?;
-    try testing.expect(std.ascii.indexOfIgnoreCase(vary, "accept-encoding") != null);
+    try testing.expect(repeat.indexOfIgnoreCase(vary, "accept-encoding") != null);
 }
 
 test "an existing vary header keeps its value and gains accept-encoding" {
@@ -452,9 +452,9 @@ test "a body below the minimum size is left untouched" {
     defer f.deinit();
 
     const small = repeat.str("<p>hello world</p>", 24);
-    var resp = f.typed(200, small, "text/html");
+    var resp = f.typed(200, &small, "text/html");
     try testing.expect(!try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
-    try testing.expectEqualStrings(small, resp.body);
+    try testing.expectEqualStrings(&small, resp.body);
 
     var lowered = f.typed(200, small, "text/html");
     try testing.expect(try maybeCompressWith(f.allocator(), &lowered, "gzip", .{ .min_bytes = 64 }, f.ws));

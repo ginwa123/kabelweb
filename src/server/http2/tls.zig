@@ -134,9 +134,9 @@ pub const Ctx = struct {
         errdefer SSL_CTX_free(self.ctx);
 
         // OpenSSL takes C strings for paths; the temporary NUL-terminated copies live only for this call.
-        const cert_z = try alloc.dupeZ(u8, cert_pem_path);
+        const cert_z = try alloc.dupeSentinel(u8, cert_pem_path, 0);
         defer alloc.free(cert_z);
-        const key_z = try alloc.dupeZ(u8, key_pem_path);
+        const key_z = try alloc.dupeSentinel(u8, key_pem_path, 0);
         defer alloc.free(key_z);
 
         // A malformed PEM or a missing file both land here; `lastError` carries OpenSSL's own diagnosis (e.g. "no start line", "No such file").

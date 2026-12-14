@@ -99,7 +99,7 @@ test "a json route is gzipped for an accepting client and identity for one witho
     const gzipped_body = bodyOf(gzipped);
 
     try std.testing.expect(std.mem.indexOf(u8, gzipped_head, "Content-Encoding: gzip") != null);
-    try std.testing.expect(std.ascii.indexOfIgnoreCase(gzipped_head, "accept-encoding") != null);
+    try std.testing.expect(repeat.indexOfIgnoreCase(gzipped_head, "accept-encoding") != null);
     try std.testing.expectEqual(gzipped_body.len, try event_loop.parseContentLength(gzipped_head));
     try std.testing.expectEqualSlices(u8, &[_]u8{ 0x1f, 0x8b }, gzipped_body[0..2]);
     try std.testing.expect(gzipped_body.len < json_body.len);

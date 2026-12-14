@@ -19,3 +19,12 @@ test "str repeats a string" {
     const got = str("ab", 2);
     try @import("std").testing.expectEqualStrings("abab", &got);
 }
+
+pub fn indexOfIgnoreCase(haystack: []const u8, needle: []const u8) ?usize {
+    if (needle.len > haystack.len) return null;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (@import("std").ascii.eqlIgnoreCase(haystack[i..][0..needle.len], needle)) return i;
+    }
+    return null;
+}

@@ -167,7 +167,7 @@ const sse_manager_tests = struct {
         var mgr = try SseManager.init(allocator, server_allocator, io);
 
         // Create and register multiple clients
-        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t){ .items = &.{}, .capacity = 0 };
+        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t).empty;
         defer {
             // Note: manager already closed read ends, only close write ends
             for (socket_pairs.items) |fds| {
@@ -338,7 +338,7 @@ const sse_manager_tests = struct {
         defer mgr.deinit();
 
         // Rapidly add and remove clients
-        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t){ .items = &.{}, .capacity = 0 };
+        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t).empty;
         defer {
             // Close write ends (read ends were closed by mgr.deinit)
             for (socket_pairs.items) |fds| {
@@ -388,7 +388,7 @@ const sse_manager_tests = struct {
         var mgr = try SseManager.init(allocator, server_allocator, io);
 
         // Create and register multiple clients
-        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t){ .items = &.{}, .capacity = 0 };
+        var socket_pairs = std.ArrayListUnmanaged([2]std.c.fd_t).empty;
         defer {
             for (socket_pairs.items) |fds| {
                 _ = std.c.close(fds[1]);

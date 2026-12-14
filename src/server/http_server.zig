@@ -1,4 +1,5 @@
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const posix = std.posix;
 const builtin = @import("builtin");
 const log = @import("../log.zig");
@@ -466,8 +467,8 @@ pub const GinwaServer = struct {
         while (it.next()) |entry| {
             if (std.ascii.eqlIgnoreCase(entry.key_ptr.*, "connection")) {
                 const v = entry.value_ptr.*;
-                if (std.ascii.indexOfIgnoreCase(v, "close") != null) return false;
-                if (std.ascii.indexOfIgnoreCase(v, "keep-alive") != null) return true;
+                if (repeat.indexOfIgnoreCase(v, "close") != null) return false;
+                if (repeat.indexOfIgnoreCase(v, "keep-alive") != null) return true;
                 break;
             }
         }
@@ -839,9 +840,10 @@ fn runH2Serve(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
     };
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
-    var fixed = std.heap.stackFallback(64 * 1024, arena.allocator());
+    var fixed_buffer: [64 * 1024]u8 = undefined;
+    var fixed = std.heap.BufferFirstAllocator.init(&fixed_buffer, arena.allocator());
     const stream: Stream = .{ .plain = fd };
-    http2_server.serveConnection(server, stream, fixed.get(), data, .{}) catch |err| {
+    http2_server.serveConnection(server, stream, fixed.allocator(), data, .{}) catch |err| {
         log.info("HTTP_SERVER: h2 connection ended: {s}\n", .{@errorName(err)});
     };
     closeFd(fd);
@@ -871,8 +873,9 @@ fn runTlsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
     if (std.mem.eql(u8, negotiated, tls_mod.alpn_h2)) {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
-        var fixed = std.heap.stackFallback(64 * 1024, arena.allocator());
-        http2_server.serveConnection(server, stream, fixed.get(), "", .{}) catch |err| {
+        var fixed_buffer: [64 * 1024]u8 = undefined;
+        var fixed = std.heap.BufferFirstAllocator.init(&fixed_buffer, arena.allocator());
+        http2_server.serveConnection(server, stream, fixed.allocator(), "", .{}) catch |err| {
             log.info("HTTP_SERVER: h2 (TLS) connection ended: {s}\n", .{@errorName(err)});
         };
         closeFd(fd);
@@ -881,8 +884,9 @@ fn runTlsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
 
     var request_arena = std.heap.ArenaAllocator.init(alloc);
     defer request_arena.deinit();
-    var request_fixed = std.heap.stackFallback(8 * 1024, request_arena.allocator());
-    const request_allocator = request_fixed.get();
+    var request_buffer: [8 * 1024]u8 = undefined;
+    var request_fixed = std.heap.BufferFirstAllocator.init(&request_buffer, request_arena.allocator());
+    const request_allocator = request_fixed.allocator();
     var keep_alive_count: u32 = 0;
     while (true) {
         keep_alive_count += 1;
