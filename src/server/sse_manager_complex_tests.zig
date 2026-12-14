@@ -134,7 +134,7 @@ const complex_cases_extra_tests = struct {
         defer threaded.deinit();
         const io = threaded.io();
 
-        const id: [16]u8 = .{0} ** 16;
+        const id: [16]u8 = @splat(0);
         var client: sse_manager.SseClient = .init(id, toI32(pair[0]), allocator, io);
         defer client.forceDestroy();
 
@@ -155,7 +155,7 @@ const complex_cases_extra_tests = struct {
         defer threaded.deinit();
         const io = threaded.io();
 
-        const id: [16]u8 = .{0} ** 16;
+        const id: [16]u8 = @splat(0);
         var client: sse_manager.SseClient = .init(id, toI32(pair[0]), allocator, io);
         defer client.forceDestroy();
 

@@ -119,7 +119,7 @@ pub const ChunkQueue = struct {
         mutex.* = .init;
         return .{
             .mutex = mutex,
-            .slots = [_]?[]u8{null} ** QUEUE_CAPACITY,
+            .slots = @splat(null),
             .head = 0,
             .tail = 0,
             .io = io,
@@ -173,7 +173,7 @@ const SharedState = struct {
     /// Wakeup-generation counter. Bumped by the worker thread every time it pushes a chunk into the queue AND when it sets `finished`. The consumer thread waits on this via `io.futexWaitTimeout` — when the value changes, the kernel wakes the consumer; the consumer re-checks the queue and either returns a chunk or breaks out (finished). Why a separate counter (not `finished`): - We want to wake on EVERY chunk push, not just completion (chunks can arrive well before `finished` is set). - We want to wake on completion (the worker bumps once more before setting `finished`). - One atomic word lets both events flow through the same wakeup channel. The futex protocol guarantees no lost wakeups: the consumer snapshots the value BEFORE checking the queue. If the worker bumps the counter (and pushes) between the consumer's snapshot and futex_wait, the futex_wait returns immediately with EAGAIN because the value no longer matches.
     signal_gen: std.atomic.Value(u32) = .init(0),
     /// Backing storage for `CURLOPT_ERRORBUFFER`. Lives on the heap (via SharedState) because libcurl stores the raw pointer and writes into it whenever an error string is produced — often AFTER `openStream` has returned, from inside `streamWorker` running on a separate `std.Thread`. A stack-local here would be a classic use-after-free the moment the worker fired an error path.
-    errbuf: [CURL_ERRORBUFFER_LEN]u8 = [_]u8{0} ** CURL_ERRORBUFFER_LEN,
+    errbuf: [CURL_ERRORBUFFER_LEN]u8 = @splat(0),
     /// Backing storage for `CURLOPT_URL`. Same lifetime reasoning as errbuf — libcurl stores the pointer verbatim and reads it from inside `easy_perform` on the worker thread.
     url_buf: [:0]u8,
     /// Backing storage for `CURLOPT_CUSTOMREQUEST`. Same reasoning.

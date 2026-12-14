@@ -1,6 +1,7 @@
 //! gzip response compression (RFC 1952) over std.compress.flate, no dependencies.
 
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const flate = std.compress.flate;
 const http_parser = @import("http_parser.zig");
 
@@ -42,10 +43,8 @@ pub const Pool = struct {
     /// How many compressions may run at once; past this a response stays identity.
     pub const capacity: usize = 8;
 
-    slots: [capacity]?*Workspace = [_]?*Workspace{null} ** capacity,
-    busy: [capacity]std.atomic.Value(bool) = [_]std.atomic.Value(bool){
-        std.atomic.Value(bool).init(false),
-    } ** capacity,
+    slots: [capacity]?*Workspace = @splat(null),
+    busy: [capacity]std.atomic.Value(bool) = @splat(std.atomic.Value(bool).init(false)),
 
     /// Borrow a workspace for the duration of one compression; null when all busy.
     pub fn acquire(self: *Pool, allocator: std.mem.Allocator) ?Lease {
@@ -406,7 +405,7 @@ test "an html page is compressed" {
     defer f.deinit();
 
     const html = "<html><body><h1>kabelweb</h1>" ++
-        ("<p>the reactor serves this page</p>" ** 20) ++
+        repeat.str("<p>the reactor serves this page</p>", 20) ++
         "</body></html>";
     var resp = f.typed(200, html, "text/html; charset=utf-8");
 
@@ -452,7 +451,7 @@ test "a body below the minimum size is left untouched" {
     var f = try Fixture.init();
     defer f.deinit();
 
-    const small = "<p>hello world</p>" ** 24;
+    const small = repeat.str("<p>hello world</p>", 24);
     var resp = f.typed(200, small, "text/html");
     try testing.expect(!try maybeCompressWith(f.allocator(), &resp, "gzip", .{}, f.ws));
     try testing.expectEqualStrings(small, resp.body);

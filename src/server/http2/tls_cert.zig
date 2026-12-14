@@ -317,7 +317,6 @@ const tls_cert_tests = struct {
     extern fn ERR_get_error() c_ulong;
     extern fn ERR_error_string_n(e: c_ulong, buf: [*]u8, len: usize) void;
 
-
     /// Print OpenSSL's pending error queue. Called only on failure, so the success path stays silent; a bare `assert(rc == 1)` would leave the actual reason ("key values mismatch", "no start line", …) invisible.
     fn dumpOpenSslErrors(what: []const u8) void {
         var printed = false;

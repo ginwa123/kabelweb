@@ -122,16 +122,16 @@ const constants_tests = struct {
     }
 
     test "frame types and flags have the RFC wire values" {
-        try testing.expectEqual(@as(u8, 0x0), @intFromEnum(constants.FrameType.data));
-        try testing.expectEqual(@as(u8, 0x1), @intFromEnum(constants.FrameType.headers));
-        try testing.expectEqual(@as(u8, 0x2), @intFromEnum(constants.FrameType.priority));
-        try testing.expectEqual(@as(u8, 0x3), @intFromEnum(constants.FrameType.rst_stream));
-        try testing.expectEqual(@as(u8, 0x4), @intFromEnum(constants.FrameType.settings));
-        try testing.expectEqual(@as(u8, 0x5), @intFromEnum(constants.FrameType.push_promise));
-        try testing.expectEqual(@as(u8, 0x6), @intFromEnum(constants.FrameType.ping));
-        try testing.expectEqual(@as(u8, 0x7), @intFromEnum(constants.FrameType.goaway));
-        try testing.expectEqual(@as(u8, 0x8), @intFromEnum(constants.FrameType.window_update));
-        try testing.expectEqual(@as(u8, 0x9), @intFromEnum(constants.FrameType.continuation));
+        try testing.expectEqual(@as(u8, 0x0), @backingInt(constants.FrameType.data));
+        try testing.expectEqual(@as(u8, 0x1), @backingInt(constants.FrameType.headers));
+        try testing.expectEqual(@as(u8, 0x2), @backingInt(constants.FrameType.priority));
+        try testing.expectEqual(@as(u8, 0x3), @backingInt(constants.FrameType.rst_stream));
+        try testing.expectEqual(@as(u8, 0x4), @backingInt(constants.FrameType.settings));
+        try testing.expectEqual(@as(u8, 0x5), @backingInt(constants.FrameType.push_promise));
+        try testing.expectEqual(@as(u8, 0x6), @backingInt(constants.FrameType.ping));
+        try testing.expectEqual(@as(u8, 0x7), @backingInt(constants.FrameType.goaway));
+        try testing.expectEqual(@as(u8, 0x8), @backingInt(constants.FrameType.window_update));
+        try testing.expectEqual(@as(u8, 0x9), @backingInt(constants.FrameType.continuation));
 
         try testing.expectEqual(@as(u8, 0x1), constants.flag_end_stream);
         try testing.expectEqual(@as(u8, 0x1), constants.flag_ack);
@@ -141,15 +141,15 @@ const constants_tests = struct {
     }
 
     test "error codes and setting ids have the RFC wire values" {
-        try testing.expectEqual(@as(u32, 0x0), @intFromEnum(constants.ErrorCode.no_error));
-        try testing.expectEqual(@as(u32, 0x1), @intFromEnum(constants.ErrorCode.protocol_error));
-        try testing.expectEqual(@as(u32, 0x9), @intFromEnum(constants.ErrorCode.compression_error));
-        try testing.expectEqual(@as(u32, 0xb), @intFromEnum(constants.ErrorCode.enhance_your_calm));
-        try testing.expectEqual(@as(u32, 0xd), @intFromEnum(constants.ErrorCode.http_1_1_required));
+        try testing.expectEqual(@as(u32, 0x0), @backingInt(constants.ErrorCode.no_error));
+        try testing.expectEqual(@as(u32, 0x1), @backingInt(constants.ErrorCode.protocol_error));
+        try testing.expectEqual(@as(u32, 0x9), @backingInt(constants.ErrorCode.compression_error));
+        try testing.expectEqual(@as(u32, 0xb), @backingInt(constants.ErrorCode.enhance_your_calm));
+        try testing.expectEqual(@as(u32, 0xd), @backingInt(constants.ErrorCode.http_1_1_required));
 
-        try testing.expectEqual(@as(u16, 0x1), @intFromEnum(constants.SettingId.header_table_size));
-        try testing.expectEqual(@as(u16, 0x4), @intFromEnum(constants.SettingId.initial_window_size));
-        try testing.expectEqual(@as(u16, 0x5), @intFromEnum(constants.SettingId.max_frame_size));
+        try testing.expectEqual(@as(u16, 0x1), @backingInt(constants.SettingId.header_table_size));
+        try testing.expectEqual(@as(u16, 0x4), @backingInt(constants.SettingId.initial_window_size));
+        try testing.expectEqual(@as(u16, 0x5), @backingInt(constants.SettingId.max_frame_size));
     }
 
     test "our advertised limits are internally consistent" {

@@ -389,7 +389,7 @@ const sse_chunked_tests = struct {
         const pair = try createSocketPair();
         // The sweep closes pair[0] for us; we close the other end.
         defer _ = closeFd(pair[1]);
-        const id: [16]u8 = .{0x42} ** 16;
+        const id: [16]u8 = @splat(0x42);
         _ = try mgr.registerClientForTest(toI32(pair[0]), id);
         try std.testing.expect(mgr.clientCount() == 1);
 
@@ -423,10 +423,10 @@ const sse_chunked_tests = struct {
         defer _ = closeFd(pair3[1]);
         defer _ = closeFd(pair4[1]);
 
-        _ = try mgr.registerClientForTest(toI32(pair1[0]), .{0x11} ** 16);
-        _ = try mgr.registerClientForTest(toI32(pair2[0]), .{0x22} ** 16);
-        _ = try mgr.registerClientForTest(toI32(pair3[0]), .{0x33} ** 16);
-        _ = try mgr.registerClientForTest(toI32(pair4[0]), .{0x44} ** 16);
+        _ = try mgr.registerClientForTest(toI32(pair1[0]), @as([16]u8, @splat(0x11)));
+        _ = try mgr.registerClientForTest(toI32(pair2[0]), @as([16]u8, @splat(0x22)));
+        _ = try mgr.registerClientForTest(toI32(pair3[0]), @as([16]u8, @splat(0x33)));
+        _ = try mgr.registerClientForTest(toI32(pair4[0]), @as([16]u8, @splat(0x44)));
         try std.testing.expect(mgr.clientCount() == 4);
 
         // Make all 4 stale.
@@ -461,7 +461,7 @@ const sse_chunked_tests = struct {
         closeFd(pair[0]);
         defer closeFd(pair[1]);
 
-        const id: [16]u8 = .{ 0xAA, 0xBB, 0xCC, 0xDD } ++ .{0} ** 12;
+        const id: [16]u8 = .{ 0xAA, 0xBB, 0xCC, 0xDD } ++ @as([12]u8, @splat(0));
         _ = try mgr.registerClientForTest(toI32(pair[0]), id);
         try std.testing.expect(mgr.clientCount() == 1);
 
@@ -484,7 +484,7 @@ const sse_chunked_tests = struct {
         var mgr = try SseManager.init(std.testing.allocator, server_allocator, io);
         defer mgr.deinit();
 
-        const bogus: [16]u8 = .{0xFE} ** 16;
+        const bogus: [16]u8 = @splat(0xFE);
         const result = mgr.sendToClient(bogus, "data: hello\n\n");
         try std.testing.expectError(error.ClientNotFound, result);
     }

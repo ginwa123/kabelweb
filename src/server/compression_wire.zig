@@ -1,6 +1,7 @@
 //! Socket-level proof that gzip reaches the wire; the unit tests live in compression.zig.
 
 const std = @import("std");
+const repeat = @import("../repeat.zig");
 const http_server = @import("http_server.zig");
 const event_loop = @import("event_loop.zig");
 const compression = @import("compression.zig");
@@ -8,7 +9,7 @@ const test_tcp = @import("test_tcp.zig");
 
 /// A JSON body comfortably over `compression.default_min_bytes`.
 const json_body = "{\"users\":[" ++
-    ("{\"id\":1,\"name\":\"ada\",\"role\":\"member\"}," ** 20) ++
+    repeat.str("{\"id\":1,\"name\":\"ada\",\"role\":\"member\"},", 20) ++
     "{\"id\":21,\"name\":\"grace\",\"role\":\"member\"}]}";
 
 fn usersHandler(

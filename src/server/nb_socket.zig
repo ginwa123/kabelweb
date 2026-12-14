@@ -246,8 +246,10 @@ pub fn recvNonBlocking(fd: i32, buf: []u8) !?usize {
         if (rc < 0) {
             return switch (winsock.WSAGetLastError()) {
                 winsock.WSAEWOULDBLOCK, winsock.WSAEINTR => null,
-                winsock.WSAECONNRESET, winsock.WSAECONNABORTED,
-                winsock.WSAESHUTDOWN, winsock.WSAENOTCONN,
+                winsock.WSAECONNRESET,
+                winsock.WSAECONNABORTED,
+                winsock.WSAESHUTDOWN,
+                winsock.WSAENOTCONN,
                 => error.Closed,
                 else => error.RecvFailed,
             };
@@ -276,8 +278,10 @@ pub fn sendNonBlocking(fd: i32, bytes: []const u8) !usize {
         if (rc < 0) {
             return switch (winsock.WSAGetLastError()) {
                 winsock.WSAEWOULDBLOCK, winsock.WSAEINTR => 0,
-                winsock.WSAECONNRESET, winsock.WSAECONNABORTED,
-                winsock.WSAESHUTDOWN, winsock.WSAENOTCONN,
+                winsock.WSAECONNRESET,
+                winsock.WSAECONNABORTED,
+                winsock.WSAESHUTDOWN,
+                winsock.WSAENOTCONN,
                 => error.Closed,
                 else => error.SendFailed,
             };

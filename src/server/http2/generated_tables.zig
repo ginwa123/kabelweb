@@ -4,7 +4,6 @@ pub const StaticEntry = struct { name: []const u8, value: []const u8 };
 
 /// RFC 7541 Appendix A. Index 1..61 map to `static_table[0..61)`.
 pub const static_table = [_]StaticEntry{
-
     .{ .name = ":authority", .value = "" },
     .{ .name = ":method", .value = "GET" },
     .{ .name = ":method", .value = "POST" },

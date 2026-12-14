@@ -339,7 +339,7 @@ test "preHandlerCheck returns PayloadTooLarge when body exceeds cap" {
 
     var req = makeMockRequest(allocator);
     try req.headers.put("Origin", "http://localhost:4021");
-    req.body = &[_]u8{'A'} ** (17 * 1024);
+    req.body = &@as([17 * 1024]u8, @splat('A'));
     defer req.headers.deinit();
 
     const result = security.preHandlerCheck(&req, &.{"localhost:4021"}, security.MAX_BODY_BYTES);

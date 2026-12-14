@@ -169,7 +169,7 @@ const connection_tests = struct {
         try testing.expect(h.conn.isClosed());
         const g = findFrame(h.out(), .goaway) orelse return error.NoGoaway;
         const code = std.mem.readInt(u32, g.payload[4..8], .big);
-        try testing.expectEqual(@as(u32, @intFromEnum(constants.ErrorCode.protocol_error)), code);
+        try testing.expectEqual(@as(u32, @backingInt(constants.ErrorCode.protocol_error)), code);
     }
 
     test "request: GET is published to the server and answered with HEADERS + DATA" {
@@ -532,7 +532,7 @@ const connection_tests = struct {
         try testing.expect(h.conn.isClosed());
         const g = findFrame(h.out(), .goaway) orelse return error.NoGoaway;
         try testing.expectEqual(
-            @as(u32, @intFromEnum(constants.ErrorCode.frame_size_error)),
+            @as(u32, @backingInt(constants.ErrorCode.frame_size_error)),
             std.mem.readInt(u32, g.payload[4..8], .big),
         );
     }
@@ -546,7 +546,7 @@ const connection_tests = struct {
         defer buf.deinit(testing.allocator);
         try frame.writeFrame(testing.allocator, &buf, .{
             .length = 3,
-            .type = @enumFromInt(0x2a),
+            .type = @fromBackingInt(@intCast(0x2a)),
             .flags = 0,
             .stream_id = 0,
         }, "xyz");

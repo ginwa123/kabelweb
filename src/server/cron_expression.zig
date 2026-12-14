@@ -33,10 +33,10 @@ pub const BitField = struct {
 /// Standard 5-field cron expression. All fields are stored as bitfields so `matches` is O(1) and `nextFireAfter` can iterate minute-by-minute without re-parsing.
 pub const CronExpression = struct {
     minute: BitField, // 60 bits  (0..59)
-    hour: BitField,   // 24 bits  (0..23)
-    dom: BitField,    // 32 bits  (1..31)
-    month: BitField,  // 12 bits  (1..12)
-    dow: BitField,    //  7 bits  (0..6,  Sunday = 0)
+    hour: BitField, // 24 bits  (0..23)
+    dom: BitField, // 32 bits  (1..31)
+    month: BitField, // 12 bits  (1..12)
+    dow: BitField, //  7 bits  (0..6,  Sunday = 0)
 
     /// Parse a 5-field cron expression. Whitespace around fields is trimmed; internal whitespace is the field separator.
     pub fn parse(input: []const u8) CronError!CronExpression {
@@ -123,7 +123,7 @@ fn unixToTimestamp(secs: i64) CronTimestamp {
         // `MonthAndDay.day_index` is 0-based; cron dom is 1-based.
         .dom = @intCast(md.day_index + 1),
         // `Month` enum is already 1-based (jan = 1, dec = 12).
-        .month = @intFromEnum(md.month),
+        .month = @backingInt(md.month),
         .dow = dowFromUnix(secs),
     };
 }

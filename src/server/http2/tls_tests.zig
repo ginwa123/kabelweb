@@ -1,4 +1,5 @@
 const std = @import("std");
+const repeat = @import("../../repeat.zig");
 const tls_tests = struct {
     // Tests for `tls.zig` — the OpenSSL server-side TLS + ALPN surface. # Why there are two client implementations here The tests drive real TLS clients over a `socketpair`, because the whole point of this module is that two independent implementations agree on the wire — a mocked record layer would prove nothing about the handshake. **`std.crypto.tls.Client`** (Zig's own, used for the record-layer tests: data round-trip, clean EOF, and the "no ALPN offered" case). It cannot be used for ALPN: Zig 0.16's TLS client has no ALPN support at all — there is not one occurrence of "alpn" anywhere under `/usr/lib/zig/std`, so the extension is never even sent. That is a fact about std, not a limitation of this test, and it is deliberately not papered over: the ALPN cases are driven by… **OpenSSL's TLS client** (`TLS_client_method` + `SSL_set_alpn_protos`), which advertises exactly the protocol list each case needs and reports back what *it* negotiated. Asserting both ends agree is strictly stronger evidence than asserting only the server's view. Both clients run in a `std.Thread`; the server-side handshake runs on the test thread. The fds are blocking, so one side must be on another thread or the handshake would deadlock against itself. Sockets are read/written through `std.c.read`/`std.c.write`, which exist on POSIX only — the socket-driven tests therefore skip on Windows. (The module under test is platform-neutral: it only ever passes an `i32` to `SSL_set_fd`.) Every such test sets a 10s socket timeout first, so a logic error that makes one side wait forever fails the test instead of hanging the run.
 
@@ -642,7 +643,7 @@ const tls_tests = struct {
         );
 
         // 256 bytes cannot be encoded: the ALPN wire format is a single length byte per protocol.
-        const too_long = "x" ** 256;
+        const too_long = repeat.str("x", 256);
         try testing.expectError(
             error.InvalidAlpnProtocol,
             tls.Ctx.init(alloc, "/tmp/cert.pem", "/tmp/key.pem", &.{too_long}),

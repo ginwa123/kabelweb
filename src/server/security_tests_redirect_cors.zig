@@ -78,7 +78,7 @@ test "buildPreHandlerFailRedirect: body_too_large yields /<base>body_too_large" 
 
     var req = makeMockRequest(allocator);
     try req.headers.put("Origin", "http://localhost:4021");
-    req.body = &[_]u8{'A'} ** (17 * 1024);
+    req.body = &@as([17 * 1024]u8, @splat('A'));
     defer req.headers.deinit();
 
     const config = security.CORSConfig{
@@ -105,7 +105,7 @@ test "buildPreHandlerFailRedirect: cross_origin wins over body_too_large when bo
 
     var req = makeMockRequest(allocator);
     try req.headers.put("Origin", "http://evil.example.com"); // cross
-    req.body = &[_]u8{'A'} ** (17 * 1024); // also oversized
+    req.body = &@as([17 * 1024]u8, @splat('A')); // also oversized
     defer req.headers.deinit();
 
     const config = security.CORSConfig{
@@ -157,7 +157,7 @@ test "buildPreHandlerFailRedirect: empty allowed_origins + oversized body → bo
     const allocator = arena.allocator();
 
     var req = makeMockRequest(allocator);
-    req.body = &[_]u8{'A'} ** (17 * 1024);
+    req.body = &@as([17 * 1024]u8, @splat('A'));
     defer req.headers.deinit();
 
     const config = security.CORSConfig{
@@ -238,7 +238,7 @@ test "buildPreHandlerFailRedirect: CORS enabled + Origin matches adds Allow-Orig
     // Pass origin but fail body. The CORS path requires origin match for Allow-Origin to be added; failed body still triggers the redirect.
     var req = makeMockRequest(allocator);
     try req.headers.put("Origin", "http://localhost:4021");
-    req.body = &[_]u8{'A'} ** (17 * 1024); // body too large
+    req.body = &@as([17 * 1024]u8, @splat('A')); // body too large
     defer req.headers.deinit();
 
     const config = security.CORSConfig{
@@ -294,7 +294,7 @@ test "buildPreHandlerFailRedirect: custom max_body_bytes boundary accepts 16KB e
 
     var req = makeMockRequest(allocator);
     try req.headers.put("Origin", "http://localhost:4021");
-    req.body = &[_]u8{'A'} ** (16 * 1024); // exactly at cap
+    req.body = &@as([16 * 1024]u8, @splat('A')); // exactly at cap
     defer req.headers.deinit();
 
     const config = security.CORSConfig{

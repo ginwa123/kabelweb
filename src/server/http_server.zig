@@ -136,8 +136,8 @@ pub const GinwaServer = struct {
 
     el_stats: EventLoopStats = .{},
 
-    el_multi_fds: [max_multi_loops]i32 = [_]i32{-1} ** max_multi_loops,
-    el_multi_loops: [max_multi_loops]?*EventLoop = [_]?*EventLoop{null} ** max_multi_loops,
+    el_multi_fds: [max_multi_loops]i32 = @splat(-1),
+    el_multi_loops: [max_multi_loops]?*EventLoop = @splat(null),
     el_multi_count: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, address: Address) !*GinwaServer {
@@ -285,7 +285,7 @@ pub const GinwaServer = struct {
             closeFd(self.address.sock_fd);
             self.address.sock_fd = -1;
         }
-        var fds: [max_multi_loops]i32 = [_]i32{-1} ** max_multi_loops;
+        var fds: [max_multi_loops]i32 = @splat(-1);
         errdefer for (fds[0..n]) |fd| {
             if (fd != -1) closeFd(fd);
         };

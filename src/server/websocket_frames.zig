@@ -42,7 +42,7 @@ pub fn encodeFrame(allocator: std.mem.Allocator, input: EncodeInput) ![]u8 {
     errdefer buf.deinit(allocator);
 
     // First byte: FIN=1, RSV=000, opcode
-    const first_byte: u8 = 0x80 | @as(u8, @intFromEnum(input.opcode));
+    const first_byte: u8 = 0x80 | @as(u8, @backingInt(input.opcode));
     try buf.append(allocator, first_byte);
 
     // Second byte: MASK=0 (server->client), payload_len
@@ -118,7 +118,7 @@ pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     var mask_key: [4]u8 = undefined;
     if (masked) {
         if (wire.len < offset + 4) return error.IncompleteFrame;
-        @memcpy(&mask_key, wire[offset..offset + 4]);
+        @memcpy(&mask_key, wire[offset .. offset + 4]);
         offset += 4;
     }
 
@@ -127,9 +127,9 @@ pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     // Allocate and unmask the payload. We always copy (never alias the wire buffer) because the wire buffer may be reused by the caller for the next frame.
     const payload = try allocator.alloc(u8, payload_len);
     if (masked) {
-        unmaskInPlace(payload, wire[offset..offset + payload_len], mask_key);
+        unmaskInPlace(payload, wire[offset .. offset + payload_len], mask_key);
     } else {
-        @memcpy(payload, wire[offset..offset + payload_len]);
+        @memcpy(payload, wire[offset .. offset + payload_len]);
     }
 
     return Frame{
@@ -372,7 +372,8 @@ const websocket_frames_tests = struct {
         const wire = [_]u8{
             0x81, // FIN=1, opcode=0x1 (text)
             0x02, // MASK=0, payload_len=2 — INVALID per RFC 6455 §5.1
-            'h', 'i',
+            'h',
+            'i',
         };
 
         const result = ws_frames.parseFrame(testing.allocator, &wire);
