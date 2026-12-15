@@ -79,6 +79,10 @@ pub const RouteType = enum {
 pub const Router = Self;
 
 routes: std.ArrayListUnmanaged(Route) = .empty,
+/// Exact (method -> path -> route index) lookup, so a static route does not cost a scan.
+exact: std.StringHashMapUnmanaged(std.StringHashMapUnmanaged(usize)) = .empty,
+/// Indices of parameterised routes, in registration order.
+param_routes: std.ArrayListUnmanaged(usize) = .empty,
 arena: std.mem.Allocator,
 
 pub const Route = struct {
@@ -116,7 +120,25 @@ pub fn init(arena: std.mem.Allocator) Self {
 }
 
 pub fn deinit(self: *Self) void {
+    var it = self.exact.iterator();
+    while (it.next()) |entry| entry.value_ptr.deinit(self.arena);
+    self.exact.deinit(self.arena);
+    self.param_routes.deinit(self.arena);
     self.routes.deinit(self.arena);
+}
+
+/// Append a route and index it. Static paths go into `exact`; `:param` paths into `param_routes`.
+fn register(self: *Self, route: Route) !void {
+    const idx = self.routes.items.len;
+    try self.routes.append(self.arena, route);
+    if (std.mem.indexOfScalar(u8, route.path, ':') != null) {
+        try self.param_routes.append(self.arena, idx);
+        return;
+    }
+    const gop = try self.exact.getOrPut(self.arena, route.method);
+    if (!gop.found_existing) gop.value_ptr.* = .empty;
+    const inner = try gop.value_ptr.getOrPut(self.arena, route.path);
+    if (!inner.found_existing) inner.value_ptr.* = idx;
 }
 
 // ──────────────────────────────────────────────────────────────────── Group — sub-router with shared prefix + middleware chain. router.group("/api") returns a Group; routes registered via group.get / group.post / etc. are stamped with "/api" prepended to their path, and middlewares added via group.use(mw) are attached to each route. Nested groups (group.group(...)) inherit the parent's prefix and middlewares — inner group's middlewares run AFTER the outer group's in the chain. Snapshot semantics: middlewares added to a group after a route has already been registered do NOT retroactively apply. Each route's `middlewares` slice is captured at registration time. This matches Express and avoids the bug where adding middleware later accidentally re-applies it to already-registered routes. ────────────────────────────────────────────────────────────────────
@@ -261,7 +283,7 @@ pub const Group = struct {
             try self.router.arena.dupe(u8, b)
         else if (is_state_changing) self.pre_handler_fail_base else null;
         // Body-cap resolution: route opts > group maxBodyBytes > null (null = inherit the server's max_body_bytes at dispatch time).
-        try self.router.routes.append(self.router.arena, Route{
+        try self.router.register(Route{
             .method = method,
             .path = path,
             .handler = handler,
@@ -367,7 +389,7 @@ pub fn patchWithOpts(self: *Self, path: []const u8, handler: anytype, opts: Rout
 
 /// Add an SSE streaming route
 pub fn sse(self: *Self, path: []const u8, handler: anytype) !void {
-    try self.routes.append(self.arena, Route{
+    try self.register(Route{
         .method = "GET",
         .path = path,
         .handler = undefined,
@@ -378,7 +400,7 @@ pub fn sse(self: *Self, path: []const u8, handler: anytype) !void {
 
 /// Add a WebSocket route. WebSocket routes are always GET (per RFC 6455 §4.1).
 pub fn ws(self: *Self, path: []const u8, handler: anytype) !void {
-    try self.routes.append(self.arena, Route{
+    try self.register(Route{
         .method = "GET",
         .path = path,
         .handler = undefined,
@@ -394,7 +416,7 @@ fn addRouteInternal(self: *Self, method: []const u8, path: []const u8, handler: 
 
 /// Generic internal route adder with options (fail-redirect base etc.).
 fn addRouteInternalWithOpts(self: *Self, method: []const u8, path: []const u8, handler: anytype, opts: RouteOptions) !void {
-    try self.routes.append(self.arena, Route{
+    try self.register(Route{
         .method = method,
         .path = path,
         .handler = handler,
@@ -436,44 +458,40 @@ pub fn matchRoute(
     req: *http_parser.HttpRequest,
     ctx: http_parser.HttpContext,
 ) ?RouteResult {
-    for (self.routes.items) |route| {
-        // Try exact match first
-        if (std.mem.eql(u8, req_method, route.method) and std.mem.eql(u8, req_path, route.path)) {
-            if (route.ws_handler) |wsHandler| {
-                return .{ .websocket = .{ .handler = wsHandler, .ctx = ctx, .req = req.* } };
-            }
-            if (route.sse_handler) |sseHandler| {
-                return .{ .sse = .{ .handler = sseHandler, .ctx = ctx, .req = req.* } };
-            }
-            const chain = ctx.allocator.create(MiddlewareChain) catch return null;
-            chain.* = .{
-                .middlewares = route.middlewares,
-                .final_handler = route.handler,
-                .on_pre_handler_fail = route.on_pre_handler_fail,
-            };
-            const res = http_parser.HttpResponse.init(200, "OK", ctx.allocator);
-            return .{ .handler = .{ .chain = chain, .ctx = ctx, .req = req.*, .res = res, .max_body_bytes = route.max_body_bytes orelse 0 } };
+    // Exact hit first, then only the parameterised routes, in registration order.
+    var exact_idx: ?usize = null;
+    if (self.exact.get(req_method)) |by_path| {
+        if (by_path.get(req_path)) |i| exact_idx = i;
+    }
+    var param_idx: ?usize = null;
+    for (self.param_routes.items) |i| {
+        if (exact_idx) |e| {
+            if (i > e) break;
         }
-
-        // Try pattern matching with params (e.g., /hello/:name)
-        if (std.mem.eql(u8, req_method, route.method) and matchPathWithParams(route.path, req_path, &req.params)) {
-            if (route.ws_handler) |wsHandler| {
-                return .{ .websocket = .{ .handler = wsHandler, .ctx = ctx, .req = req.* } };
-            }
-            if (route.sse_handler) |sseHandler| {
-                return .{ .sse = .{ .handler = sseHandler, .ctx = ctx, .req = req.* } };
-            }
-            const chain = ctx.allocator.create(MiddlewareChain) catch return null;
-            chain.* = .{
-                .middlewares = route.middlewares,
-                .final_handler = route.handler,
-                .on_pre_handler_fail = route.on_pre_handler_fail,
-            };
-            const res = http_parser.HttpResponse.init(200, "OK", ctx.allocator);
-            return .{ .handler = .{ .chain = chain, .ctx = ctx, .req = req.*, .res = res, .max_body_bytes = route.max_body_bytes orelse 0 } };
+        const route = self.routes.items[i];
+        if (!std.mem.eql(u8, req_method, route.method)) continue;
+        if (std.mem.eql(u8, req_path, route.path) or matchPathWithParams(route.path, req_path, &req.params)) {
+            param_idx = i;
+            break;
         }
     }
-    return null;
+    // First registration wins, exactly like the old full scan.
+    const idx = param_idx orelse exact_idx orelse return null;
+    const route = self.routes.items[idx];
+    if (route.ws_handler) |wsHandler| {
+        return .{ .websocket = .{ .handler = wsHandler, .ctx = ctx, .req = req.* } };
+    }
+    if (route.sse_handler) |sseHandler| {
+        return .{ .sse = .{ .handler = sseHandler, .ctx = ctx, .req = req.* } };
+    }
+    const chain = ctx.allocator.create(MiddlewareChain) catch return null;
+    chain.* = .{
+        .middlewares = route.middlewares,
+        .final_handler = route.handler,
+        .on_pre_handler_fail = route.on_pre_handler_fail,
+    };
+    const res = http_parser.HttpResponse.init(200, "OK", ctx.allocator);
+    return .{ .handler = .{ .chain = chain, .ctx = ctx, .req = req.*, .res = res, .max_body_bytes = route.max_body_bytes orelse 0 } };
 }
 
 /// Legacy route handler for backward compatibility. Bypasses middleware — runs only the raw final handler (or returns 404 for SSE/WS that matchRoute found). Kept for callers that pre-date the group/middleware feature.
