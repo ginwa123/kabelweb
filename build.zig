@@ -340,7 +340,7 @@ pub fn build(b: *std.Build) void {
                     "advapi32", "user32",  "iphlpapi", "wldap32",
                     "normaliz",
                 }) |win_lib| {
-                    m.linkSystemLibrary(win_lib, .{});
+                    m.linkSystemLibrary(win_lib, .{ .use_pkg_config = .no });
                 }
             }
             m.addObjectFile(libcurl_a);
