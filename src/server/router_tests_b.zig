@@ -815,6 +815,66 @@ const router_tests = struct {
         const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
         try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.a), matchedHandler(&r, &req, ctx));
     }
+    test "skip_security_headers is stored on the route and carried by matchRoute" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.getWithOpts("/api", struct {
+            fn handle(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
+                return res.withBody("ok");
+            }
+        }.handle, .{ .skip_security_headers = true });
+        try std.testing.expect(r.routes.items[0].skip_security_headers);
+
+        var req = createMockRequest("GET", "/api", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        const result = r.matchRoute("GET", "/api", &req, ctx) orelse return error.NoMatch;
+        switch (result) {
+            .handler => |h| try std.testing.expect(h.skip_security_headers),
+            else => return error.UnexpectedMatchVariant,
+        }
+    }
+
+    test "skip_security_headers defaults to false" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/plain", struct {
+            fn handle(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
+                return res.withBody("ok");
+            }
+        }.handle);
+        try std.testing.expect(!r.routes.items[0].skip_security_headers);
+
+        var req = createMockRequest("GET", "/plain", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        const result = r.matchRoute("GET", "/plain", &req, ctx) orelse return error.NoMatch;
+        switch (result) {
+            .handler => |h| try std.testing.expect(!h.skip_security_headers),
+            else => return error.UnexpectedMatchVariant,
+        }
+    }
+
+    test "group routes inherit skip_security_headers from route opts" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        var g = r.group("/v1");
+        try g.getWithOpts("/json", struct {
+            fn handle(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
+                return res.withBody("ok");
+            }
+        }.handle, .{ .skip_security_headers = true });
+        try std.testing.expect(r.routes.items[0].skip_security_headers);
+    }
 };
 
 comptime {
