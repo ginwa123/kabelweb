@@ -715,6 +715,106 @@ const router_tests = struct {
         _ = r.group("/empty");
         try std.testing.expectEqual(@as(usize, 0), r.routes.items.len);
     }
+    // ============================================================================ Exact-route index tests ============================================================================
+
+    const IndexHandlers = struct {
+        fn a(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
+            return res.withBody("a");
+        }
+        fn b(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
+            return res.withBody("b");
+        }
+    };
+
+    fn matchedHandler(r: *router.Router, req: *http_parser.HttpRequest, ctx: http_parser.HttpContext) ?router.HandlerFn {
+        const result = r.matchRoute(req.method, req.path, req, ctx) orelse return null;
+        return switch (result) {
+            .handler => |h| h.chain.final_handler,
+            else => null,
+        };
+    }
+
+    test "exact index preserves registration order: param route registered first wins" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/hello/:name", IndexHandlers.a);
+        try r.get("/hello/Alice", IndexHandlers.b);
+
+        var req = createMockRequest("GET", "/hello/Alice", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.a), matchedHandler(&r, &req, ctx));
+    }
+
+    test "exact index: exact route registered first beats a later param route" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/hello/Alice", IndexHandlers.b);
+        try r.get("/hello/:name", IndexHandlers.a);
+
+        var req = createMockRequest("GET", "/hello/Alice", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.b), matchedHandler(&r, &req, ctx));
+        try std.testing.expectEqual(@as(?[]const u8, null), req.params.get("name"));
+    }
+
+    test "exact index separates methods" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/x", IndexHandlers.a);
+        try r.post("/x", IndexHandlers.b);
+
+        var get_req = createMockRequest("GET", "/x", arena.allocator());
+        defer get_req.params.deinit();
+        var post_req = createMockRequest("POST", "/x", arena.allocator());
+        defer post_req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.a), matchedHandler(&r, &get_req, ctx));
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.b), matchedHandler(&r, &post_req, ctx));
+    }
+
+    test "exact index keeps the first of duplicate registrations" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/dup", IndexHandlers.a);
+        try r.get("/dup", IndexHandlers.b);
+
+        var req = createMockRequest("GET", "/dup", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.a), matchedHandler(&r, &req, ctx));
+    }
+
+    test "exact index finds the right route among many" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        for (0..200) |i| {
+            const path = try std.fmt.allocPrint(arena.allocator(), "/r{d}", .{i});
+            const handler: router.HandlerFn = if (i == 199) IndexHandlers.a else IndexHandlers.b;
+            try r.get(path, handler);
+        }
+
+        var req = createMockRequest("GET", "/r199", arena.allocator());
+        defer req.params.deinit();
+        const ctx = http_parser.HttpContext{ .allocator = arena.allocator(), .io = undefined };
+        try std.testing.expectEqual(@as(?router.HandlerFn, IndexHandlers.a), matchedHandler(&r, &req, ctx));
+    }
 };
 
 comptime {
