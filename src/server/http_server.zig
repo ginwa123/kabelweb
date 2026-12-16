@@ -139,6 +139,8 @@ pub const GinwaServer = struct {
 
     el_multi_fds: [max_multi_loops]i32 = @splat(-1),
     el_multi_loops: [max_multi_loops]?*EventLoop = @splat(null),
+    /// Guards `el_multi_loops`: a loop thread registers and clears its slot while `shutdown` may read it.
+    el_multi_lock: std.atomic.Mutex = .unlocked,
     el_multi_count: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, address: Address) !*GinwaServer {
@@ -324,17 +326,25 @@ pub const GinwaServer = struct {
             template: HttpContext,
             stats: EventLoopStats = .{},
             err: ?anyerror = null,
+            /// Owned here, not on the thread's stack, so `shutdown` can never touch a dead loop.
+            loop: event_loop_mod.EventLoop = undefined,
             fn run(s: *@This()) void {
-                var loop = event_loop_mod.EventLoop.init(s.server.allocator, s.server.io, s.cfg);
-                defer loop.deinit();
-                s.server.el_multi_loops[s.cfg.loop_id] = &loop;
-                defer s.server.el_multi_loops[s.cfg.loop_id] = null;
-                loop.run(s.fd, dispatchEventLoopRequest, @ptrCast(s.server), s.template) catch |err| {
+                s.loop = event_loop_mod.EventLoop.init(s.server.allocator, s.server.io, s.cfg);
+                defer s.loop.deinit();
+                while (!s.server.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
+                s.server.el_multi_loops[s.cfg.loop_id] = &s.loop;
+                s.server.el_multi_lock.unlock();
+                defer {
+                    while (!s.server.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
+                    s.server.el_multi_loops[s.cfg.loop_id] = null;
+                    s.server.el_multi_lock.unlock();
+                }
+                s.loop.run(s.fd, dispatchEventLoopRequest, @ptrCast(s.server), s.template) catch |err| {
                     s.err = err;
-                    s.stats = loop.stats;
+                    s.stats = s.loop.stats;
                     return;
                 };
-                s.stats = loop.stats;
+                s.stats = s.loop.stats;
             }
         };
         var slots: [max_multi_loops]Slot = undefined;
@@ -368,6 +378,8 @@ pub const GinwaServer = struct {
 
         self.is_running = true;
         for (threads[0..n]) |t| t.join();
+        // The threads are reaped: the errdefer below must not join them again if a loop error is returned.
+        spawned = 0;
         self.is_running = false;
 
         var total = EventLoopStats{};
@@ -453,6 +465,8 @@ pub const GinwaServer = struct {
                 fd.* = -1;
             }
         }
+        while (!self.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.el_multi_lock.unlock();
         for (self.el_multi_loops[0..self.el_multi_count]) |maybe_loop| {
             if (maybe_loop) |lp| lp.requestShutdown();
         }
