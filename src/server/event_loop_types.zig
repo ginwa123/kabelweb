@@ -16,10 +16,12 @@ pub const Config = struct {
     max_request_bytes: usize = 8 * 1024 * 1024,
     max_requests_per_conn: u32 = 1000,
     loop_id: usize = 0,
-    loop_count: usize = 1,
+    /// Four event loops: measured best for HTTP and SQLite throughput; PostgreSQL wants one per pooled connection.
+    loop_count: usize = 4,
     tls_enabled: bool = false,
     h2c_enabled: bool = false,
-    dispatch_mode: DispatchMode = .worker_pool,
+    /// Direct dispatch is the measured default: the worker-pool handoff cost ~1.8x on plain HTTP.
+    dispatch_mode: DispatchMode = .direct,
     worker_threads: usize = 0,
     worker_queue_depth: usize = 1024,
 };
