@@ -92,7 +92,10 @@ pub const EventLoop = struct {
     cfg: Config,
     listener_fd: i32 = -1,
     conns: std.ArrayList(Conn) = .empty,
-    running: bool = false,
+    /// One-way stop latch: starts true, `requestShutdown` clears it, and `run` NEVER sets it back.
+    /// A start-time `store(true)` raced with a shutdown that landed before the loop thread entered
+    /// `run` (the false was overwritten and the loop polled forever).
+    running: std.atomic.Value(bool) = .init(true),
     stats: Stats = .{},
     on_request: ?OnRequestFn = null,
     on_request_ctx: ?*anyopaque = null,
@@ -168,7 +171,7 @@ pub const EventLoop = struct {
     }
 
     pub fn requestShutdown(self: *EventLoop) void {
-        self.running = false;
+        self.running.store(false, .monotonic);
     }
 
     fn removeAt(self: *EventLoop, idx: usize, reason: enum { idle, err }) void {
@@ -257,11 +260,10 @@ pub const EventLoop = struct {
             self.wake_write = -1;
         };
 
-        self.running = true;
         var pollfds_buf: [4096 + 2]nb.PollFd = undefined;
         var poll_ids_buf: [4096]u64 = undefined;
 
-        while (self.running) {
+        while (self.running.load(.monotonic)) {
             const n_conns = self.conns.items.len;
             const extra: usize = if (use_pool) 2 else 1;
             if (n_conns + extra > pollfds_buf.len) {
@@ -284,7 +286,7 @@ pub const EventLoop = struct {
             const timeout = self.pollTimeoutMs();
             const ready = try nb.pollOnce(pollfds_buf[0 .. n_polled + extra], timeout);
 
-            if (!self.running) break;
+            if (!self.running.load(.monotonic)) break;
             _ = ready;
 
             if ((pollfds_buf[0].revents & nb.POLL.IN) != 0) {
@@ -298,7 +300,7 @@ pub const EventLoop = struct {
 
             if (use_pool and (pollfds_buf[1].revents & nb.POLL.IN) != 0) {
                 self.drainCompletions();
-                if (!self.running) break;
+                if (!self.running.load(.monotonic)) break;
             }
 
             var i: usize = n_polled;
@@ -313,7 +315,7 @@ pub const EventLoop = struct {
                     continue;
                 }
                 self.serviceConn(idx, re);
-                if (!self.running) break;
+                if (!self.running.load(.monotonic)) break;
             }
 
             self.sweepTimeouts();
