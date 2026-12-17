@@ -141,6 +141,9 @@ pub const GinwaServer = struct {
     el_multi_loops: [max_multi_loops]?*EventLoop = @splat(null),
     /// Guards `el_multi_loops`: a loop thread registers and clears its slot while `shutdown` may read it.
     el_multi_lock: std.atomic.Mutex = .unlocked,
+    /// Sticky stop request for multi-loop serving. Checked under `el_multi_lock` at registration, so a
+    /// loop that registers after `shutdown` iterated the registry is still stopped.
+    el_multi_stop: std.atomic.Value(bool) = .init(false),
     el_multi_count: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, address: Address) !*GinwaServer {
@@ -333,6 +336,9 @@ pub const GinwaServer = struct {
                 defer s.loop.deinit();
                 while (!s.server.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
                 s.server.el_multi_loops[s.cfg.loop_id] = &s.loop;
+                // shutdown() may have run before this loop registered: deliver the stop request
+                // here, under the same lock, or the loop polls forever.
+                if (s.server.el_multi_stop.load(.monotonic)) s.loop.requestShutdown();
                 s.server.el_multi_lock.unlock();
                 defer {
                     while (!s.server.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
@@ -458,18 +464,15 @@ pub const GinwaServer = struct {
             closeFd(self.address.sock_fd);
             self.address.sock_fd = -1;
         }
-        for (self.el_multi_fds[0..self.el_multi_count]) |*fd| {
-            if (fd.* != -1) {
-                shutdownListenerFd(fd.*);
-                closeFd(fd.*);
-                fd.* = -1;
-            }
-        }
+        self.el_multi_stop.store(true, .monotonic);
         while (!self.el_multi_lock.tryLock()) std.atomic.spinLoopHint();
         defer self.el_multi_lock.unlock();
         for (self.el_multi_loops[0..self.el_multi_count]) |maybe_loop| {
             if (maybe_loop) |lp| lp.requestShutdown();
         }
+        // Listener fds stay open here: closing an fd another thread is polling can let the
+        // number be reused under it. Loops exit on the stop latch (poll timeout is <= 250 ms)
+        // and `serveMultiLoop` / its errdefer close the fds after joining.
     }
 
     fn applyCORSResponse(self: *GinwaServer, request: *const HttpRequest, resp: *HttpResponse) !void {

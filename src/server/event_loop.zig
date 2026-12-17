@@ -92,7 +92,10 @@ pub const EventLoop = struct {
     cfg: Config,
     listener_fd: i32 = -1,
     conns: std.ArrayList(Conn) = .empty,
-    running: std.atomic.Value(bool) = .init(false),
+    /// One-way stop latch: starts true, `requestShutdown` clears it, and `run` NEVER sets it back.
+    /// A start-time `store(true)` raced with a shutdown that landed before the loop thread entered
+    /// `run` (the false was overwritten and the loop polled forever).
+    running: std.atomic.Value(bool) = .init(true),
     stats: Stats = .{},
     on_request: ?OnRequestFn = null,
     on_request_ctx: ?*anyopaque = null,
@@ -257,7 +260,6 @@ pub const EventLoop = struct {
             self.wake_write = -1;
         };
 
-        self.running.store(true, .monotonic);
         var pollfds_buf: [4096 + 2]nb.PollFd = undefined;
         var poll_ids_buf: [4096]u64 = undefined;
 
