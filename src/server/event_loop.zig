@@ -320,6 +320,12 @@ pub const EventLoop = struct {
 
             self.sweepTimeouts();
         }
+
+        // Completions that landed after the last poll are still ours to account:
+        // a hijacked conn must register its fd (deinit shuts those down before
+        // joining the pool) and its stats, and every accepted job must be
+        // released exactly once.
+        self.drainCompletions();
     }
 
     fn pollTimeoutMs(self: *EventLoop) i32 {
