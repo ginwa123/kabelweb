@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const http_parser = @import("http_parser.zig");
 const HttpRequest = http_parser.HttpRequest;
 const HttpResponse = http_parser.HttpResponse;
@@ -17,7 +18,8 @@ pub const Config = struct {
     max_requests_per_conn: u32 = 1000,
     loop_id: usize = 0,
     /// Four event loops: measured best for HTTP and SQLite throughput; PostgreSQL wants one per pooled connection.
-    loop_count: usize = 4,
+    /// Windows serving is single-loop only, so the default there is 1.
+    loop_count: usize = if (builtin.os.tag == .windows) 1 else 4,
     tls_enabled: bool = false,
     h2c_enabled: bool = false,
     /// Direct dispatch is the measured default: the worker-pool handoff cost ~1.8x on plain HTTP.
