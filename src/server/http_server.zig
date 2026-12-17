@@ -591,7 +591,7 @@ fn dispatchEventLoopRequest(
                 }
                 var final = try h.chain.run(h.ctx, h.req, h.res);
                 server.applyCORSResponse(&req, &final) catch {};
-                server.applySecurityHeadersTo(&final);
+                if (!h.skip_security_headers) server.applySecurityHeadersTo(&final);
                 final.keep_alive = server.clientWantsKeepAlive(&req);
                 return respond(server, &req, final);
             },

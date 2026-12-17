@@ -98,6 +98,8 @@ pub const Route = struct {
     on_pre_handler_fail: ?[]const u8 = null,
     /// Per-route body-size override (bytes). Null = inherit the group's `maxBodyBytes`, or the server's `max_body_bytes` when the group has none. See `RouteOptions.max_body_bytes`.
     max_body_bytes: ?usize = null,
+    /// Skip the server's default security headers for this route. See `RouteOptions.skip_security_headers`.
+    skip_security_headers: bool = false,
 };
 
 /// Options for the `*WithOpts` route-registration variants. Mirrors the optional Route fields an app may want to set at registration time.
@@ -106,6 +108,8 @@ pub const RouteOptions = struct {
     on_pre_handler_fail: ?[]const u8 = null,
     /// Per-route body-size cap override (bytes). Takes precedence over the group's `maxBodyBytes` and the server's `max_body_bytes`. Null = inherit. Example: a 100 MB upload route on an otherwise- capped server: `.max_body_bytes = 100 * 1024 * 1024`.
     max_body_bytes: ?usize = null,
+    /// Skip the server's default security headers (CSP, X-Frame-Options, ...) for this route's responses. Null-cost and opt-in: use it for JSON APIs, where browser-only headers are dead bytes.
+    skip_security_headers: bool = false,
 };
 
 pub fn defaultHandler(_: http_parser.HttpContext, _: http_parser.HttpRequest, res: http_parser.HttpResponse) anyerror!http_parser.HttpResponse {
@@ -293,6 +297,7 @@ pub const Group = struct {
             .middlewares = mws,
             .on_pre_handler_fail = fail_base,
             .max_body_bytes = opts.max_body_bytes orelse self.max_body_bytes,
+            .skip_security_headers = opts.skip_security_headers,
         });
     }
 };
@@ -421,6 +426,7 @@ fn addRouteInternalWithOpts(self: *Self, method: []const u8, path: []const u8, h
         .path = path,
         .handler = handler,
         .route_type = .regular,
+        .skip_security_headers = opts.skip_security_headers,
         .on_pre_handler_fail = if (opts.on_pre_handler_fail) |b|
             try self.arena.dupe(u8, b)
         else
@@ -437,6 +443,8 @@ pub const RouteResult = union(enum) {
         res: http_parser.HttpResponse,
         /// Effective body cap for THIS route: route/group override when set, otherwise the server's `max_body_bytes`. The dispatch loop passes it to the engine gate.
         max_body_bytes: usize,
+        /// Skip the server's default security headers for this route. See `RouteOptions.skip_security_headers`.
+        skip_security_headers: bool,
     },
     sse: struct {
         handler: SseHandlerFn,
@@ -491,7 +499,7 @@ pub fn matchRoute(
         .on_pre_handler_fail = route.on_pre_handler_fail,
     };
     const res = http_parser.HttpResponse.init(200, "OK", ctx.allocator);
-    return .{ .handler = .{ .chain = chain, .ctx = ctx, .req = req.*, .res = res, .max_body_bytes = route.max_body_bytes orelse 0 } };
+    return .{ .handler = .{ .chain = chain, .ctx = ctx, .req = req.*, .res = res, .max_body_bytes = route.max_body_bytes orelse 0, .skip_security_headers = route.skip_security_headers } };
 }
 
 /// Legacy route handler for backward compatibility. Bypasses middleware — runs only the raw final handler (or returns 404 for SSE/WS that matchRoute found). Kept for callers that pre-date the group/middleware feature.
