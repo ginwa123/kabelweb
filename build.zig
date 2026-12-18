@@ -262,7 +262,7 @@ pub fn build(b: *std.Build) void {
             // Link the prebuilt vendored archive directly into every consumer. addObjectFile embeds the .a symbols in the consumer's link line (no separate -L/-l needed — Zig's linker resolves the archive's undefined symbols at consumer link time). Linux + macOS archives are FAT builds: curl + libssl + libcrypto objects merged in one .a (scripts/build-vendor-curl.sh), so we do NOT also link ssl/crypto. The Windows archive is a real libcurl too, built by `scripts/build-vendor-curl-windows.sh` for `x86_64-windows-gnu` with **Schannel** as its only TLS backend — no OpenSSL at all — and every optional dependency switched off. That combination is what makes it linkable here: its remaining undefined symbols are Win32 system libraries, which Zig's bundled mingw-w64 already ships (see the Windows link list below). The archive is committed to the repository because kabelweb is consumed by URL + hash: an archive that is not in git does not exist for a consumer.
             const archive_rel = b.fmt("{s}/lib/libcurl.a", .{target_dir});
             const libcurl_a = b.path(archive_rel);
-            const pkg_dir = b.build_root.path orelse ".";
+            const pkg_dir = ".";
             const have_archive = fileExists(b.fmt("{s}/{s}", .{ pkg_dir, archive_rel }));
 
             // A STATICALLY linked libcurl must be told so: without this, curl.h declares every entry point `__declspec(dllimport)` on Windows and the link dies on undefined `__imp_curl_easy_init` / `__imp_curl_easy_perform`.
