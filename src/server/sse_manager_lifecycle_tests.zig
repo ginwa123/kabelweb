@@ -433,6 +433,19 @@ const sse_manager_tests = struct {
     };
     var send_timeout_worker: SendTimeoutWorker = .{};
 
+    test "sse: setFdSendTimeout survives an fd that refuses the option" {
+        // POSIX-only: the Windows branch is a plain Winsock call that returns its error.
+        if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+
+        // A closed fd makes setsockopt answer EINVAL, which std.posix maps to `unreachable`:
+        // the helper used to abort the whole server instead of leaving the timeout unset.
+        sse_manager.setFdSendTimeout(-1, 500);
+
+        const pair = try createSocketPair();
+        defer closeSocketPair(pair);
+        sse_manager.setFdSendTimeout(toI32(pair[0]), 500);
+    }
+
     test "sse: setFdSendTimeout bounds a write to a peer that never reads" {
         // POSIX-only: exercises the `struct timeval` SO_SNDTIMEO path.
         if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
