@@ -319,8 +319,8 @@ pub fn collectTestShardEntries(b: *std.Build) []const TestShardEntry {
     var entries: std.ArrayList(TestShardEntry) = .empty;
     errdefer entries.deinit(alloc);
 
-    // `b.build_root`, not `Dir.cwd()`: this build script also runs as a DEPENDENCY sub-build (e.g. sparringhttp/bench/kabelweb), where the process cwd is the CONSUMER's directory and a cwd-relative `src` does not exist. See `pkg_dir_bs` above for the same reasoning.
-    var src_dir = b.build_root.handle.openDir(
+    // The build runs from the package root, so `src` resolves there for a standalone build and a dependency sub-build alike.
+    var src_dir = std.Io.Dir.cwd().openDir(
         b.graph.io,
         "src",
         .{ .iterate = true },
