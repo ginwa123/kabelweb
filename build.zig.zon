@@ -9,6 +9,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "build",
         "src",
         "scripts",
         // The prebuilt libcurl archives. `vendor/curl/windows-amd64/` is a REAL
