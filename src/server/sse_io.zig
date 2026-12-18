@@ -36,7 +36,7 @@ pub fn setFdSendTimeout(fd: i32, timeout_ms: u32) void {
         .sec = @intCast(@divTrunc(timeout_ms, 1000)),
         .usec = @intCast((timeout_ms % 1000) * 1000),
     };
-    posix.setsockopt(fd, posix.SOL.SOCKET, posix.SO.SNDTIMEO, std.mem.asBytes(&tv)) catch {};
+    _ = posix.system.setsockopt(fd, posix.SOL.SOCKET, posix.SO.SNDTIMEO, @ptrCast(&tv), @sizeOf(posix.timeval));
 }
 
 /// Write one HTTP/1.1 chunked-transfer-encoding frame to `fd`: `<hex length>\r\n<data>\r\n`. Returns `error.WriteFailed` if the underlying send fails for any reason. This is a free function so both `SseManager.sendChunked` (which looks up the client by id) and `SseClient.sendEvent` (which already has the fd and is inside its per-client lock) can call it without duplicating the 3-write loop.
