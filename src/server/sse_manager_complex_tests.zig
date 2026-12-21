@@ -160,8 +160,19 @@ const complex_cases_extra_tests = struct {
         defer client.forceDestroy();
 
         // Sending to a disconnected fd should fail with ClientDisconnected.
-        const result = client.sendEvent("data: hello\n\n");
-        try expectError(error.ClientDisconnected, result);
+        // The kernel can accept the first send before the peer's close is
+        // visible (notably on Windows), so retry until the failure surfaces.
+        var disconnected = false;
+        for (0..16) |_| {
+            if (client.sendEvent("data: hello\n\n")) |_| {
+                std.Io.sleep(io, .{ .nanoseconds = std.time.ns_per_ms }, .real) catch {};
+            } else |_| {
+                disconnected = true;
+                break;
+            }
+        }
+        try expect(disconnected);
+        try expectError(error.ClientDisconnected, client.sendEvent("data: hello\n\n"));
     }
 
     test "sse: 1000 concurrent client registrations produce 1000 unique IDs" {
