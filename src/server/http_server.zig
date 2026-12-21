@@ -237,10 +237,10 @@ pub const GinwaServer = struct {
         _ = nb_socket_mod.POLL.IN; // keep import live on all POSIX targets
 
         if (builtin.os.tag == .windows) {
-            const rc = winsock.listen(self.address.sock_fd, 1024);
+            const rc = winsock.listen(self.address.sock_fd, 4096);
             if (rc != 0) return error.ListenFailed;
         } else {
-            const rc = socket.listen(self.address.sock_fd, 1024);
+            const rc = socket.listen(self.address.sock_fd, 4096);
             if (rc < 0) return error.ListenFailed;
         }
 

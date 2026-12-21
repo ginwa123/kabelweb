@@ -92,6 +92,10 @@ pub const EventLoop = struct {
     cfg: Config,
     listener_fd: i32 = -1,
     conns: std.ArrayList(Conn) = .empty,
+    /// id -> position in `conns`. Removals are swapRemove, so an entry is O(1)
+    /// to fix up; without this, one hijack did an O(N) shift and a connect
+    /// burst was O(N^2) (14 k SSE conns took ~15 s to hand off).
+    conn_index: std.AutoHashMapUnmanaged(u64, usize) = .empty,
     /// One-way stop latch: starts true, `requestShutdown` clears it, and `run` NEVER sets it back.
     /// A start-time `store(true)` raced with a shutdown that landed before the loop thread entered
     /// `run` (the false was overwritten and the loop polled forever).
@@ -149,6 +153,7 @@ pub const EventLoop = struct {
             c.deinit(self.alloc);
         }
         self.conns.deinit(self.alloc);
+        self.conn_index.deinit(self.alloc);
         if (self.wake_read != -1) {
             closeFd(self.wake_read);
             self.wake_read = -1;
@@ -175,7 +180,7 @@ pub const EventLoop = struct {
     }
 
     fn removeAt(self: *EventLoop, idx: usize, reason: enum { idle, err }) void {
-        var c = self.conns.orderedRemove(idx);
+        var c = self.swapRemoveConn(idx);
         closeFd(c.fd);
         c.deinit(self.alloc);
         if (reason == .idle) self.stats.closed_idle += 1 else self.stats.closed_error += 1;
@@ -183,7 +188,7 @@ pub const EventLoop = struct {
 
     // Transfer fd ownership to the hijack worker without closing it here.
     fn forgetConn(self: *EventLoop, idx: usize) void {
-        var c = self.conns.orderedRemove(idx);
+        var c = self.swapRemoveConn(idx);
         while (!self.hijack_lock.tryLock()) std.atomic.spinLoopHint();
         self.hijacked_fds.append(self.alloc, c.fd) catch {};
         self.hijack_lock.unlock();
@@ -260,22 +265,26 @@ pub const EventLoop = struct {
             self.wake_write = -1;
         };
 
-        var pollfds_buf: [4096 + 2]nb.PollFd = undefined;
-        var poll_ids_buf: [4096]u64 = undefined;
+        // Sized by max_conns: the old fixed 4096-entry stack buffer deadlocked the
+        // loop once acceptDrain pushed the conn list past it (the loop slept forever
+        // instead of polling a subset).
+        const poll_cap: usize = @max(self.cfg.max_conns, 4096) + 2;
+        const pollfds_buf = try self.alloc.alloc(nb.PollFd, poll_cap);
+        defer self.alloc.free(pollfds_buf);
+        const poll_ids_buf = try self.alloc.alloc(u64, poll_cap);
+        defer self.alloc.free(poll_ids_buf);
 
         while (self.running.load(.monotonic)) {
-            const n_conns = self.conns.items.len;
             const extra: usize = if (use_pool) 2 else 1;
-            if (n_conns + extra > pollfds_buf.len) {
-                std.Io.sleep(self.io, .{ .nanoseconds = 10 * std.time.ns_per_ms }, .real) catch {};
-                continue;
-            }
             pollfds_buf[0] = nb.pollIn(listener_fd);
             const conn_base: usize = extra;
             if (use_pool) pollfds_buf[1] = nb.pollIn(self.wake_read);
             var n_polled: usize = 0;
             for (self.conns.items) |*c| {
                 if (c.pending) continue;
+                // Full poll set: serve a subset this round. The rest are served as
+                // earlier conns are responded to / hijacked and leave the list.
+                if (conn_base + n_polled >= pollfds_buf.len) break;
                 poll_ids_buf[n_polled] = c.id;
                 pollfds_buf[conn_base + n_polled] = if (c.state == .writing)
                     nb.pollInOut(c.fd)
@@ -375,6 +384,12 @@ pub const EventLoop = struct {
                 .last_active_ms = now,
             }) catch {
                 closeFd(fd);
+                continue;
+            };
+            self.conn_index.put(self.alloc, id, self.conns.items.len - 1) catch {
+                var drop = self.conns.pop().?;
+                drop.deinit(self.alloc);
+                closeFd(drop.fd);
                 continue;
             };
         }
@@ -583,16 +598,29 @@ pub const EventLoop = struct {
         self.forgetConn(idx);
     }
 
-    fn hijackToThread(self: *EventLoop, idx: usize, len: usize, h: Hijack) ?void {
+    fn hijackToThread(self: *EventLoop, idx: usize, len: usize, h: Hijack, sync: bool) ?void {
         const c = &self.conns.items[idx];
         const data = self.alloc.dupe(u8, c.read_buf.items[0..len]) catch {
             return self.sendErrorAndClose(idx, 500, "Internal Server Error");
         };
-        if (!self.spawnServeThread(h, c.fd, data)) {
+        if (!self.serveHijack(h, c.fd, data, sync)) {
             self.alloc.free(data);
             return self.removeAt(idx, .err);
         }
         self.forgetConn(idx);
+    }
+
+    /// `sync` runs the handoff on the caller's thread. SSE uses it: the handoff
+    /// is a header write, a registration and the connect-time handler, and a
+    /// thread per SSE connection costs a retained stack (~270 KB) until join.
+    /// WS/TLS keep a serve thread: they own the fd for the whole connection.
+    fn serveHijack(self: *EventLoop, h: Hijack, fd: i32, req_bytes: ?[]u8, sync: bool) bool {
+        if (sync) {
+            h.run(h.ctx, self.alloc, self.io, fd, req_bytes orelse &[_]u8{});
+            if (req_bytes) |b| self.alloc.free(b);
+            return true;
+        }
+        return self.spawnServeThread(h, fd, req_bytes);
     }
 
     fn hijackNewConns(self: *EventLoop, from: usize) void {
@@ -720,7 +748,8 @@ pub const EventLoop = struct {
                 self.flushWrites(idx) orelse return null;
             },
             .hijack_static => |h| return self.hijackToStaticPool(idx, len, h),
-            .hijack_sse, .hijack_ws => |h| return self.hijackToThread(idx, len, h),
+            .hijack_sse => |h| return self.hijackToThread(idx, len, h, true),
+            .hijack_ws => |h| return self.hijackToThread(idx, len, h, false),
         }
     }
 
@@ -811,7 +840,8 @@ pub const EventLoop = struct {
                 req_opt = null;
                 loop.alloc.destroy(job);
                 job_opt = null;
-                if (!loop.spawnServeThread(h, fd, data)) {
+                const sync = std.meta.activeTag(result) == .hijack_sse;
+                if (!loop.serveHijack(h, fd, data, sync)) {
                     if (data) |b| loop.alloc.free(b);
                     pushErrorCompletion(loop, conn_id, 500, "Internal Server Error");
                     return;
@@ -854,11 +884,19 @@ pub const EventLoop = struct {
         pushCompletion(loop, .{ .conn_id = conn_id, .body = raw, .keep_alive = false });
     }
 
-    fn findConn(self: *EventLoop, id: u64) ?usize {
-        for (self.conns.items, 0..) |*c, i| {
-            if (c.id == id) return i;
+    /// O(1) remove that keeps `conn_index` exact: the last conn moves into
+    /// `idx` and its index entry is updated.
+    fn swapRemoveConn(self: *EventLoop, idx: usize) Conn {
+        const removed = self.conns.swapRemove(idx);
+        _ = self.conn_index.remove(removed.id);
+        if (idx < self.conns.items.len) {
+            self.conn_index.put(self.alloc, self.conns.items[idx].id, idx) catch {};
         }
-        return null;
+        return removed;
+    }
+
+    fn findConn(self: *EventLoop, id: u64) ?usize {
+        return self.conn_index.get(id);
     }
 
     fn drainCompletions(self: *EventLoop) void {

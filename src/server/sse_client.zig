@@ -14,6 +14,10 @@ pub const SseClient = struct {
     alive: bool,
     last_heartbeat: u64,
     message_queue: std.ArrayListUnmanaged([]const u8),
+    /// Writers snapshot clients outside the manager lock; the map holds one
+    /// ref and each in-flight writer one more, so a concurrent remove can
+    /// never free (or close the fd of) a client mid-write.
+    refs: std.atomic.Value(u32) = .init(1),
     lock: std.Io.Mutex = .init,
 
     pub fn init(id: [16]u8, fd: i32, parent_allocator: std.mem.Allocator, io: std.Io) SseClient {
@@ -31,6 +35,18 @@ pub const SseClient = struct {
 
     pub fn allocator(self: *SseClient) std.mem.Allocator {
         return self.arena.allocator();
+    }
+
+    pub fn retain(self: *SseClient) void {
+        _ = self.refs.fetchAdd(1, .acquire);
+    }
+
+    /// Drop one ref; the last one frees the arena, closes the fd and the struct.
+    pub fn release(self: *SseClient, server_allocator: std.mem.Allocator) void {
+        if (self.refs.fetchSub(1, .acq_rel) == 1) {
+            self.deinit();
+            server_allocator.destroy(self);
+        }
     }
 
     pub fn deinit(self: *SseClient) void {

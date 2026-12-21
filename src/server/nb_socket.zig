@@ -471,6 +471,6 @@ pub fn bindReusePort(host_le: u32, port: u16) !i32 {
     };
     if (sys.bind(fd, @ptrCast(&sockaddr), @sizeOf(sys.sockaddr.in)) < 0)
         return error.BindFailed;
-    if (sys.listen(fd, 1024) < 0) return error.ListenFailed;
+    if (sys.listen(fd, 4096) < 0) return error.ListenFailed;
     return fd;
 }

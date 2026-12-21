@@ -46,6 +46,19 @@ pub fn writeChunkedFrame(fd: i32, data: []const u8) !void {
         return error.WriteFailed;
     const trailer = "\r\n";
 
+    // Fast path: assemble the whole frame on the stack and issue ONE send.
+    // The old 3-send version tripled the syscall count on the broadcast hot
+    // path (every event, every client).
+    var frame: [512]u8 = undefined;
+    const total = len_str.len + data.len + trailer.len;
+    if (total <= frame.len) {
+        @memcpy(frame[0..len_str.len], len_str);
+        @memcpy(frame[len_str.len..][0..data.len], data);
+        @memcpy(frame[len_str.len + data.len ..][0..trailer.len], trailer);
+        if (sendAll(fd, frame[0..total]) < total) return error.WriteFailed;
+        return;
+    }
+
     if (sendAll(fd, len_str) < len_str.len) return error.WriteFailed;
     if (sendAll(fd, data) < data.len) return error.WriteFailed;
     if (sendAll(fd, trailer) < trailer.len) return error.WriteFailed;
