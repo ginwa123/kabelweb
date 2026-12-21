@@ -707,7 +707,10 @@ fn serveNotFound(server: *GinwaServer, alloc: std.mem.Allocator, stream: Stream,
 
 fn runSseServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: SocketFd, req_bytes: []const u8) void {
     const server: *GinwaServer = @ptrCast(@alignCast(ctx_ptr));
-    nb_socket_mod.setBlocking(fd) catch {
+    // SSE writes stay NON-blocking: one slow peer must never park a whole
+    // fan-out round behind SO_SNDTIMEO. A would-block write fails the frame,
+    // the client is dropped and reconnects (SSE is lossy by design).
+    nb_socket_mod.setNonBlocking(fd) catch {
         closeFd(fd);
         return;
     };

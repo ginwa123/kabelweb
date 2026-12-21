@@ -616,8 +616,8 @@ const sse_chunked_tests = struct {
     test "SseManager: fan-out writes go through SseClient.sendEvent" {
         const source = try readSseManagerSource(std.testing.allocator);
         defer std.testing.allocator.free(source);
-        if (std.mem.indexOf(u8, source, "client.sendEvent(job.event)") == null) {
-            std.debug.print("\n!! fanoutRun must write via client.sendEvent(job.event) !!\n", .{});
+        if (std.mem.indexOf(u8, source, "client.sendEvent(payload)") == null) {
+            std.debug.print("\n!! fanoutRun must write via client.sendEvent(payload) !!\n", .{});
             return error.FanoutPerClientLockMissing;
         }
     }

@@ -70,6 +70,8 @@ pub const SseManager = struct {
     broadcast_lock: std.atomic.Mutex = .unlocked,
     /// Persistent writers for broadcast fan-out; started on first use.
     fanout_pool: ?worker_pool_mod.WorkerPool = null,
+    /// How many writers one broadcast round is split across (default 4).
+    fanout_threads: usize = FANOUT_THREADS,
     fanout_remaining: std.atomic.Value(u32) = .init(0),
     notify_pipe: [2]i32,
     /// Set once `drainPipeNonBlocking` has flipped the notify pipe's read end to O_NONBLOCK. Idempotent (double fcntl SETFL is harmless) so no extra lock is needed.
@@ -562,12 +564,25 @@ pub const SseManager = struct {
         }
     }
 
-    const FANOUT_THREADS = 4;
+    pub const FANOUT_THREADS = 4;
+
+    /// Tune the fan-out width before the first broadcast (the pool is sized
+    /// once). Values < 1 fall back to the default.
+    pub fn setFanoutThreads(self: *SseManager, n: usize) void {
+        if (n >= 1) self.fanout_threads = n;
+    }
+
+    /// Renders one recipient's payload at write time (e.g. a per-connection
+    /// timestamp). `now_ns` is CLOCK realtime, the same clock clients compare to.
+    pub const PayloadFn = *const fn (ctx: *anyopaque, buf: []u8, now_ns: u64) []const u8;
 
     const FanoutJob = struct {
         manager: *SseManager,
         event: []const u8,
+        ctx: *anyopaque = undefined,
+        format: ?PayloadFn = null,
         clients: []*SseClient,
+        payload_buf: [512]u8 = undefined,
         /// Lives on the broadcaster's stack; it waits before returning.
         remaining: *std.atomic.Value(u32),
     };
@@ -575,11 +590,31 @@ pub const SseManager = struct {
     fn fanoutRun(raw: *anyopaque) void {
         const job: *FanoutJob = @ptrCast(@alignCast(raw));
         for (job.clients) |client| {
-            if (client.sendEvent(job.event)) |_| {} else |_| {
+            const payload = if (job.format) |format|
+                format(job.ctx, &job.payload_buf, @intCast(std.Io.Timestamp.now(job.manager.io, .real).nanoseconds))
+            else
+                job.event;
+            if (payload.len == 0) continue;
+            if (client.sendEvent(payload)) |_| {} else |_| {
                 job.manager.removeClient(client.id, .broadcast_write_failed);
             }
         }
         _ = job.remaining.fetchSub(1, .acq_rel);
+    }
+
+    /// Write to every client on the calling thread. Used when the set is small
+    /// and, for paced delivery, deliberately for every bucket: a thread handoff
+    /// per bucket would blur the delivery phases.
+    fn writeInline(self: *SseManager, event: []const u8, format: ?PayloadFn, ctx: *anyopaque, ptrs: []*SseClient) void {
+        var payload_buf: [512]u8 = undefined;
+        for (ptrs) |client| {
+            const payload = if (format) |format_fn|
+                format_fn(ctx, &payload_buf, @intCast(std.Io.Timestamp.now(self.io, .real).nanoseconds))
+            else
+                event;
+            if (payload.len == 0) continue;
+            if (client.sendEvent(payload)) |_| {} else |_| self.removeClient(client.id, .broadcast_write_failed);
+        }
     }
 
     fn ensureFanoutPool(self: *SseManager) ?*worker_pool_mod.WorkerPool {
@@ -588,7 +623,7 @@ pub const SseManager = struct {
         // `self`, so a start on a stack copy would leave them waiting on a
         // dead mutex (jobs never run, the broadcast wait never ends).
         self.fanout_pool = worker_pool_mod.WorkerPool.init(self.allocator, self.io, .{
-            .thread_count = FANOUT_THREADS,
+            .thread_count = self.fanout_threads,
             .queue_depth = 64,
         }) catch {
             self.fanout_pool = null;
@@ -606,17 +641,21 @@ pub const SseManager = struct {
     /// Small sets stay inline; large ones are split across the fan-out pool so
     /// one broadcast round is not a single thread's write loop.
     fn fanoutWrite(self: *SseManager, event: []const u8, ptrs: []*SseClient) void {
+        self.fanoutWriteFmt(event, null, undefined, ptrs);
+    }
+
+    fn fanoutWriteFmt(self: *SseManager, event: []const u8, format: ?PayloadFn, ctx: *anyopaque, ptrs: []*SseClient) void {
         const pool: ?*worker_pool_mod.WorkerPool = if (ptrs.len >= 256) self.ensureFanoutPool() else null;
         if (pool == null) {
-            for (ptrs) |client| {
-                if (client.sendEvent(event)) |_| {} else |_| self.removeClient(client.id, .broadcast_write_failed);
-            }
+            self.writeInline(event, format, ctx, ptrs);
             return;
         }
-        var jobs: [FANOUT_THREADS]FanoutJob = undefined;
-        var remaining = std.atomic.Value(u32).init(FANOUT_THREADS);
-        const chunk = ptrs.len / FANOUT_THREADS + 1;
-        for (0..FANOUT_THREADS) |k| {
+        const width = self.fanout_threads;
+        var jobs_buf: [64]FanoutJob = undefined;
+        const jobs = jobs_buf[0..width];
+        var remaining = std.atomic.Value(u32).init(@intCast(width));
+        const chunk = ptrs.len / width + 1;
+        for (0..width) |k| {
             const lo = k * chunk;
             if (lo >= ptrs.len) {
                 _ = remaining.fetchSub(1, .acq_rel);
@@ -625,6 +664,8 @@ pub const SseManager = struct {
             jobs[k] = .{
                 .manager = self,
                 .event = event,
+                .ctx = ctx,
+                .format = format,
                 .clients = ptrs[lo..@min(lo + chunk, ptrs.len)],
                 .remaining = &remaining,
             };
@@ -636,6 +677,87 @@ pub const SseManager = struct {
             std.Io.sleep(self.io, .{ .nanoseconds = 20 * std.time.ns_per_us }, .real) catch {};
             spins += 1;
             if (spins % 500_000 == 0) log.info("fanout still waiting: remaining={d}", .{remaining.load(.acquire)});
+        }
+    }
+
+    /// Like `broadcast`, but the payload is rendered per recipient at write
+    /// time through `format` (the fan-out workers call it with their own
+    /// buffer). Synchronous: returns after every recipient was written.
+    pub fn broadcastEach(self: *SseManager, ctx: *anyopaque, format: PayloadFn) !void {
+        self.lock.lock(self.io) catch @panic("sse manager lock failed");
+        var client_ptrs: std.ArrayListUnmanaged(*SseClient) = .empty;
+        defer client_ptrs.deinit(self.allocator);
+        try client_ptrs.ensureTotalCapacity(self.allocator, self.clients.count());
+        var it = self.clients.iterator();
+        while (it.next()) |entry| {
+            entry.value_ptr.*.retain();
+            client_ptrs.append(self.allocator, entry.value_ptr.*) catch {
+                entry.value_ptr.*.release(self.server_allocator);
+                break;
+            };
+        }
+        self.lock.unlock(self.io);
+
+        self.fanoutWriteFmt("", format, ctx, client_ptrs.items);
+        for (client_ptrs.items) |client| client.release(self.server_allocator);
+    }
+
+    /// Like `broadcastEach`, but spreads delivery across `window_ns` instead of
+    /// writing to every client in one burst. Each client owns a stable phase
+    /// (hash of its id), so it receives its event at the same offset inside
+    /// every window: the load on the network stack and on slow consumers is a
+    /// trickle rather than a thundering herd, which keeps queueing delay (and
+    /// therefore delivery latency) near zero. Blocks for roughly `window_ns`.
+    pub fn broadcastEachPaced(
+        self: *SseManager,
+        ctx: *anyopaque,
+        format: PayloadFn,
+        window_ns: u64,
+        buckets: usize,
+    ) !void {
+        if (window_ns == 0 or buckets <= 1) return self.broadcastEach(ctx, format);
+        const k = @min(buckets, 1024);
+
+        self.lock.lock(self.io) catch @panic("sse manager lock failed");
+        var client_ptrs: std.ArrayListUnmanaged(*SseClient) = .empty;
+        defer client_ptrs.deinit(self.allocator);
+        try client_ptrs.ensureTotalCapacity(self.allocator, self.clients.count());
+        var it = self.clients.iterator();
+        while (it.next()) |entry| {
+            entry.value_ptr.*.retain();
+            client_ptrs.append(self.allocator, entry.value_ptr.*) catch {
+                entry.value_ptr.*.release(self.server_allocator);
+                break;
+            };
+        }
+        self.lock.unlock(self.io);
+        defer for (client_ptrs.items) |client| client.release(self.server_allocator);
+        if (client_ptrs.items.len == 0) return;
+
+        // Bucket by stable phase. The lists are rebuilt every window, but the
+        // phase a client lands in never changes, so its delivery slot is
+        // steady across ticks (no jitter between rounds).
+        const lists = try self.allocator.alloc(std.ArrayListUnmanaged(*SseClient), k);
+        defer {
+            for (lists) |*list| list.deinit(self.allocator);
+            self.allocator.free(lists);
+        }
+        for (lists) |*list| list.* = .empty;
+        for (client_ptrs.items) |client| {
+            const phase: usize = @intCast(std.hash.Wyhash.hash(0, &client.id) % k);
+            lists[phase].append(self.allocator, client) catch {};
+        }
+
+        const start: u64 = @intCast(std.Io.Timestamp.now(self.io, .real).nanoseconds);
+        const step = window_ns / k;
+        for (lists, 0..) |*list, b| {
+            if (list.items.len == 0) continue;
+            const due = start + b * step;
+            const now: u64 = @intCast(std.Io.Timestamp.now(self.io, .real).nanoseconds);
+            if (due > now) {
+                std.Io.sleep(self.io, .{ .nanoseconds = due - now }, .real) catch {};
+            }
+            self.fanoutWriteFmt("", format, ctx, list.items);
         }
     }
 
