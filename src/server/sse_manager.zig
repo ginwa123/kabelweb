@@ -14,6 +14,7 @@ const is_bsd = switch (builtin.os.tag) {
 };
 
 const sse_io = @import("sse_io.zig");
+const worker_pool_mod = @import("worker_pool.zig");
 const sendAll = sse_io.sendAll;
 const timestamp = sse_io.timestamp;
 const SSE_SEND_TIMEOUT_MS = sse_io.SSE_SEND_TIMEOUT_MS;
@@ -65,6 +66,11 @@ pub const SseManager = struct {
     loop_threads: std.ArrayListUnmanaged(std.Thread) = .empty,
     loop_threads_lock: std.atomic.Mutex = .unlocked,
     on_disconnect: ?*const fn (client_id: [16]u8) void = null,
+    /// Serializes fan-out rounds (one event written by several threads).
+    broadcast_lock: std.atomic.Mutex = .unlocked,
+    /// Persistent writers for broadcast fan-out; started on first use.
+    fanout_pool: ?worker_pool_mod.WorkerPool = null,
+    fanout_remaining: std.atomic.Value(u32) = .init(0),
     notify_pipe: [2]i32,
     /// Set once `drainPipeNonBlocking` has flipped the notify pipe's read end to O_NONBLOCK. Idempotent (double fcntl SETFL is harmless) so no extra lock is needed.
     pipe_nonblock_set: bool = false,
@@ -96,13 +102,16 @@ pub const SseManager = struct {
         var it = self.clients.iterator();
         while (it.next()) |entry| {
             // Use the full `deinit()` (not `forceDestroy()`) so each client's per-client arena (which holds every message string ever sent through `sendToClient` and any other allocations made via `client.allocator()`) is freed. `forceDestroy` closes the fd but leaks the arena — for a long-lived server that has served many distinct connections, that leak accumulates to the point of `ProcessFdQuotaExceeded` (the prior commit `5df11a9a` documented a 1011-FD leak; the leaked ARENA memory is the same shape of bug, just measured in bytes instead of FDs).
-            entry.value_ptr.*.deinit();
-            self.server_allocator.destroy(entry.value_ptr);
+            entry.value_ptr.*.release(self.server_allocator);
         }
         // Free the map buckets (not just clearRetainingCapacity): this is deinit — the manager is being destroyed, so retained capacity would leak (caught by leak-checking tests on any server that ever registered an SSE client, loop or threaded path alike).
         self.clients.deinit(self.server_allocator);
         self.fd_to_id.deinit(self.server_allocator);
 
+        if (self.fanout_pool) |*pool| {
+            pool.deinit();
+            self.fanout_pool = null;
+        }
         if (!is_windows) {
             if (self.notify_pipe[0] >= 0) _ = socket.close(self.notify_pipe[0]);
             if (self.notify_pipe[1] >= 0) _ = socket.close(self.notify_pipe[1]);
@@ -165,8 +174,7 @@ pub const SseManager = struct {
             });
             // Send the chunked-encoding terminator (0\r\n\r\n) BEFORE closing the fd so intermediaries (Vite, browser) can finalize their chunked-decoding state cleanly. The write will fail silently if the peer is already gone (which is the common POLL.HUP case), and that's fine.
             _ = sendAll(entry.value.*.fd, "0\r\n\r\n");
-            entry.value.*.deinit();
-            self.server_allocator.destroy(entry.value);
+            entry.value.*.release(self.server_allocator);
             if (self.on_disconnect) |cb| cb(id);
         }
     }
@@ -183,8 +191,7 @@ pub const SseManager = struct {
                 });
                 // Same as removeClient: send terminator BEFORE close.
                 _ = sendAll(client_entry.value.*.fd, "0\r\n\r\n");
-                client_entry.value.*.deinit();
-                self.server_allocator.destroy(client_entry.value);
+                client_entry.value.*.release(self.server_allocator);
             }
             if (self.on_disconnect) |cb| cb(id);
             return id;
@@ -209,21 +216,30 @@ pub const SseManager = struct {
         }
     }
 
-    /// Drain the notify pipe WITHOUT blocking, consuming AT MOST ONE wakeup byte per call. Why this exists (the "3 of 4 heartbeat shards die" bug) ───────────────────────────────────────────────────────── `notifyLoops` writes ONE byte per wakeup, but ALL LOOP_COUNT event loops poll the SAME read end. The old code did a blocking `read(pipe, buf, 64)` that drained EVERY byte in the pipe — including the wakeups meant for the other loops. A loop that then finds the pipe empty at poll time blocks FOREVER in its own raw `read()` (poll only re-reports readability when NEW bytes arrive, which never come). Stranded loops stop heartbeating their shard → browser sees silence → EventSource reconnects forever. The fix is two-fold: 1. Set O_NONBLOCK on the read end ONCE so a read on an empty pipe returns -EAGAIN instead of blocking forever. 2. Read ONE byte per call. Each wakeup byte wakes exactly one loop; leftover bytes stay in the pipe for the other loops, which poll reports as readable on their next iteration. EAGAIN (pipe empty — another loop already consumed our wakeup) is success-with-zero-bytes. Every other failure is swallowed: a dead notify pipe must never take down the event loop.
+    /// Drain the notify pipe WITHOUT blocking. Every byte is an equivalent
+    /// wakeup, so a loop consumes the WHOLE batch and rebuilds its poll set
+    /// once per batch. The old one-byte-per-call rule forced a full O(N)
+    /// rebuild for every registration on every loop -- at 14 k clients that
+    /// feedback loop throttled registration to ~350/s. Both ends are
+    /// non-blocking: a drain can never park a loop, and a registration can
+    /// never block on a full pipe. A loop that misses a wakeup still rebuilds
+    /// on its next poll timeout (<= 250 ms), so shard updates stay bounded.
     fn drainPipeNonBlocking(self: *SseManager) void {
         if (is_windows) return;
         const read_fd = self.notify_pipe[0];
         if (read_fd < 0) return;
 
-        // One-time O_NONBLOCK setup. Failures are non-fatal — worst case this process keeps the old blocking behaviour.
         if (!self.pipe_nonblock_set) {
             setFdNonBlocking(read_fd);
+            setFdNonBlocking(self.notify_pipe[1]);
             self.pipe_nonblock_set = true;
         }
 
-        // Consume at most ONE wakeup byte. EAGAIN lands here as rc < 0 and is silently ignored — that's the normal "someone else got it" case, not an error.
-        var one_byte: [1]u8 = undefined;
-        _ = socket.read(read_fd, &one_byte, 1);
+        var buf: [64]u8 = undefined;
+        while (true) {
+            const n = socket.read(read_fd, &buf, buf.len);
+            if (n <= 0) break; // EAGAIN: batch drained
+        }
     }
 
     /// Start LOOP_COUNT event loops as dedicated OS threads. Returns once the threads are spawned (each loop then runs for the manager's lifetime). Why plain `std.Thread` and not `io.concurrent`/`Io.Group`: see the `loop_threads` field contract — a runtime-scheduled task that blocks in the raw `poll()` used by `runEventLoop` was observed to never wake, which silently killed every heartbeat. `stop()` joins exactly these handles.
@@ -294,12 +310,9 @@ pub const SseManager = struct {
                 const client = entry.value_ptr.*;
                 const id = entry.key_ptr.*;
                 const fd = client.fd;
-                // Full `deinit()` (not `forceDestroy()`) so the per-client arena + message_queue are freed — see the comment in `deinit` above for the rationale.
-                client.deinit();
-                // ...and release the SseClient struct itself, exactly like `removeClient` / `removeClientByFd` / `deinit` do. Without this the struct leaks for every client that is still registered at shutdown — previously invisible because the SSE runner unregistered clients the moment their handler returned, so this loop usually had nothing to free.
-                self.server_allocator.destroy(client);
                 _ = self.clients.remove(id);
                 _ = self.fd_to_id.remove(fd);
+                client.release(self.server_allocator);
             }
         }
         self.clients.clearRetainingCapacity();
@@ -491,7 +504,11 @@ pub const SseManager = struct {
         // Shard by `id[0] % LOOP_COUNT` to MATCH the poll loop's sharding rule (`sse_manager.zig:308`). The previous implementation used `global_idx % LOOP_COUNT`, which depended on hashmap iteration order — two shards can disagree on which loop "owns" a client. While every client was still heartbeated (the modulo covered all residue classes), the sharding rule had to match the poll loop's so future per-client ownership invariants (e.g., the periodic sweep in `sweepStaleClients`) can rely on a single source of truth.
         while (it.next()) |entry| {
             if (entry.value_ptr.*.id[0] % LOOP_COUNT == loop_id) {
-                client_ptrs.append(self.allocator, entry.value_ptr.*) catch break;
+                entry.value_ptr.*.retain();
+                client_ptrs.append(self.allocator, entry.value_ptr.*) catch {
+                    entry.value_ptr.*.release(self.server_allocator);
+                    break;
+                };
             }
         }
         self.lock.unlock(self.io);
@@ -500,6 +517,7 @@ pub const SseManager = struct {
         defer dead_ids.deinit(self.allocator);
 
         for (client_ptrs.items) |client| {
+            defer client.release(self.server_allocator);
             // Route through `SseClient.sendEvent` so the ping takes the PER-CLIENT lock. Writing the chunked frame unlocked raced with concurrent `sendToClient` / broadcast writers on the same fd: two threads interleaving their `<hex len>\r\n` headers + payloads corrupt the chunked framing, which the browser surfaces as a protocol error → EventSource reconnects forever. The manager-lock snapshot above only protects the client LIST, not the fd's byte stream. Only update `last_heartbeat` on a SUCCESSFUL write so the periodic sweep (`sweepStaleClients`) can still reap a client whose pings keep failing.
             if (client.sendEvent(ping)) |_| {
                 client.last_heartbeat = timestamp(self.io);
@@ -544,6 +562,83 @@ pub const SseManager = struct {
         }
     }
 
+    const FANOUT_THREADS = 4;
+
+    const FanoutJob = struct {
+        manager: *SseManager,
+        event: []const u8,
+        clients: []*SseClient,
+        /// Lives on the broadcaster's stack; it waits before returning.
+        remaining: *std.atomic.Value(u32),
+    };
+
+    fn fanoutRun(raw: *anyopaque) void {
+        const job: *FanoutJob = @ptrCast(@alignCast(raw));
+        for (job.clients) |client| {
+            if (client.sendEvent(job.event)) |_| {} else |_| {
+                job.manager.removeClient(client.id, .broadcast_write_failed);
+            }
+        }
+        _ = job.remaining.fetchSub(1, .acq_rel);
+    }
+
+    fn ensureFanoutPool(self: *SseManager) ?*worker_pool_mod.WorkerPool {
+        if (self.fanout_pool != null) return &self.fanout_pool.?;
+        // Install into the field BEFORE start(): the workers are handed
+        // `self`, so a start on a stack copy would leave them waiting on a
+        // dead mutex (jobs never run, the broadcast wait never ends).
+        self.fanout_pool = worker_pool_mod.WorkerPool.init(self.allocator, self.io, .{
+            .thread_count = FANOUT_THREADS,
+            .queue_depth = 64,
+        }) catch {
+            self.fanout_pool = null;
+            return null;
+        };
+        self.fanout_pool.?.start() catch {
+            self.fanout_pool.?.deinit();
+            self.fanout_pool = null;
+            return null;
+        };
+        return &self.fanout_pool.?;
+    }
+
+    /// Write `event` to every client in `ptrs` (refs held by the caller).
+    /// Small sets stay inline; large ones are split across the fan-out pool so
+    /// one broadcast round is not a single thread's write loop.
+    fn fanoutWrite(self: *SseManager, event: []const u8, ptrs: []*SseClient) void {
+        const pool: ?*worker_pool_mod.WorkerPool = if (ptrs.len >= 256) self.ensureFanoutPool() else null;
+        if (pool == null) {
+            for (ptrs) |client| {
+                if (client.sendEvent(event)) |_| {} else |_| self.removeClient(client.id, .broadcast_write_failed);
+            }
+            return;
+        }
+        var jobs: [FANOUT_THREADS]FanoutJob = undefined;
+        var remaining = std.atomic.Value(u32).init(FANOUT_THREADS);
+        const chunk = ptrs.len / FANOUT_THREADS + 1;
+        for (0..FANOUT_THREADS) |k| {
+            const lo = k * chunk;
+            if (lo >= ptrs.len) {
+                _ = remaining.fetchSub(1, .acq_rel);
+                continue;
+            }
+            jobs[k] = .{
+                .manager = self,
+                .event = event,
+                .clients = ptrs[lo..@min(lo + chunk, ptrs.len)],
+                .remaining = &remaining,
+            };
+            pool.?.submit(.{ .run = fanoutRun, .ctx = @ptrCast(&jobs[k]) }) catch fanoutRun(@ptrCast(&jobs[k]));
+        }
+        // Always wait: the counter lives on this stack.
+        var spins: usize = 0;
+        while (remaining.load(.acquire) != 0) {
+            std.Io.sleep(self.io, .{ .nanoseconds = 20 * std.time.ns_per_us }, .real) catch {};
+            spins += 1;
+            if (spins % 500_000 == 0) log.info("fanout still waiting: remaining={d}", .{remaining.load(.acquire)});
+        }
+    }
+
     pub fn broadcast(self: *SseManager, data: []const u8) !void {
         const event = try std.fmt.allocPrint(self.allocator, "data: {s}\n\n", .{data});
         defer self.allocator.free(event);
@@ -556,19 +651,18 @@ pub const SseManager = struct {
         try client_ptrs.ensureTotalCapacity(self.allocator, self.clients.count());
         var it = self.clients.iterator();
         while (it.next()) |entry| {
-            client_ptrs.append(self.allocator, entry.value_ptr.*) catch break;
+            entry.value_ptr.*.retain();
+            client_ptrs.append(self.allocator, entry.value_ptr.*) catch {
+                entry.value_ptr.*.release(self.server_allocator);
+                break;
+            };
         }
         self.lock.unlock(self.io);
 
-        for (client_ptrs.items) |client| {
-            // Per-client lock via sendEvent — see sendHeartbeat's comment. An unlocked writeChunkedFrame here can interleave with a concurrent heartbeat / sendToClient on the same fd and corrupt the chunked framing (browser → endless reconnect).
-            if (client.sendEvent(event)) |_| {
-                // success
-            } else |_| {
-                log.info("broadcast write FAILED fd={d} id={x}", .{ client.fd, client.id });
-                self.removeClient(client.id, .broadcast_write_failed);
-            }
-        }
+        // Write in parallel across the fan-out pool; refs keep every client
+        // alive until its slice is done, then the snapshot drops them.
+        self.fanoutWrite(event, client_ptrs.items);
+        for (client_ptrs.items) |client| client.release(self.server_allocator);
     }
 
     pub fn broadcastTyped(self: *SseManager, event_type: []const u8, data: []const u8) !void {
@@ -583,19 +677,16 @@ pub const SseManager = struct {
         try client_ptrs.ensureTotalCapacity(self.allocator, self.clients.count());
         var it = self.clients.iterator();
         while (it.next()) |entry| {
-            client_ptrs.append(self.allocator, entry.value_ptr.*) catch break;
+            entry.value_ptr.*.retain();
+            client_ptrs.append(self.allocator, entry.value_ptr.*) catch {
+                entry.value_ptr.*.release(self.server_allocator);
+                break;
+            };
         }
         self.lock.unlock(self.io);
 
-        for (client_ptrs.items) |client| {
-            // Per-client lock via sendEvent — see sendHeartbeat's comment. An unlocked writeChunkedFrame here can interleave with a concurrent heartbeat / sendToClient on the same fd and corrupt the chunked framing.
-            if (client.sendEvent(event)) |_| {
-                // success
-            } else |_| {
-                log.info("broadcastTyped write FAILED fd={d} id={x}", .{ client.fd, client.id });
-                self.removeClient(client.id, .broadcast_write_failed);
-            }
-        }
+        self.fanoutWrite(event, client_ptrs.items);
+        for (client_ptrs.items) |client| client.release(self.server_allocator);
     }
 
     pub fn clientCount(self: *SseManager) usize {

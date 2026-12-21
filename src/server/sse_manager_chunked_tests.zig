@@ -599,7 +599,10 @@ const sse_chunked_tests = struct {
             const window_end = @min(decl + 4096, source.len);
             const body = source[decl..window_end];
 
-            if (std.mem.indexOf(u8, body, "client.sendEvent(event)") == null) {
+            // Zig 0.17: fan-out runs on the fan-out pool, so the body hands the
+            // event to `fanoutWrite` and the write itself lives in `fanoutRun`.
+            const via_fanout = std.mem.indexOf(u8, body, "self.fanoutWrite(event,") != null;
+            if (!via_fanout and std.mem.indexOf(u8, body, "client.sendEvent(event)") == null) {
                 std.debug.print(
                     "\n!! sse_manager.zig: {s} writes without the per-client lock !!\n" ++
                         "   Route through `client.sendEvent(event)` — see sendHeartbeat.\n",
@@ -607,6 +610,15 @@ const sse_chunked_tests = struct {
                 );
                 return error.BroadcastPerClientLockMissing;
             }
+        }
+    }
+
+    test "SseManager: fan-out writes go through SseClient.sendEvent" {
+        const source = try readSseManagerSource(std.testing.allocator);
+        defer std.testing.allocator.free(source);
+        if (std.mem.indexOf(u8, source, "client.sendEvent(job.event)") == null) {
+            std.debug.print("\n!! fanoutRun must write via client.sendEvent(job.event) !!\n", .{});
+            return error.FanoutPerClientLockMissing;
         }
     }
 
