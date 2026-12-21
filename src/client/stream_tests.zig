@@ -634,7 +634,10 @@ const streaming_tests = struct {
 
     fn countFdsViaShell() !usize {
         var child = try std.process.spawn(std.testing.io, .{
-            .argv = &[_][]const u8{ "sh", "-c", "ls /proc/self/fd 2>/dev/null | wc -l" },
+            // /proc/self would be the shell's own fd table; $PPID is the test
+            // process. Counting the child's inherited fds made this assertion
+            // depend on whatever earlier tests had open - flaky, not a leak check.
+            .argv = &[_][]const u8{ "sh", "-c", "ls /proc/$PPID/fd 2>/dev/null | wc -l" },
             .stdin = .ignore,
             .stdout = .pipe,
             .stderr = .ignore,
