@@ -96,6 +96,27 @@ const memory_leak_tests = struct {
 
         pub fn start(self: *StreamLeakServer) !void {
             self.listener_thread = try std.Thread.spawn(.{}, listenFn, .{self.server});
+            // listenEventLoop() calls listen() on the already-bound socket from
+            // the spawned thread. A client that connects before that gets
+            // ECONNREFUSED (curl_rc=7) - observed as a flaky mem-stream failure
+            // on loaded CI runners. Probe until the server answers, then hand
+            // control to the test.
+            var probe = custom_http_client.Client.init(self.allocator);
+            defer probe.deinit();
+            var url_buf: [64]u8 = undefined;
+            const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{self.port});
+            var attempts: usize = 0;
+            while (true) : (attempts += 1) {
+                var resp = probe.perform(.{ .method = .GET, .url = url }, .{}) catch |err| {
+                    if (attempts < 1000) {
+                        std.Io.sleep(self.io, .{ .nanoseconds = std.time.ns_per_ms }, .real) catch {};
+                        continue;
+                    }
+                    return err;
+                };
+                resp.deinit(self.allocator);
+                return;
+            }
         }
 
         pub fn urlBuf(self: *StreamLeakServer, path: []const u8, buf: []u8) ![]u8 {
@@ -318,7 +339,20 @@ const memory_leak_tests = struct {
         defer stream.deinit();
 
         var total: usize = 0;
-        while (try stream.next()) |chunk| {
+        while (true) {
+            const maybe_chunk = stream.next() catch |err| {
+                // Flaky on loaded CI runners: report what libcurl actually said
+                // instead of an opaque error from the worker_error path.
+                std.debug.print("\n!! stream.next failed: {s} curl_rc={d} msg={s} after {d}/{d} bytes\n", .{
+                    @errorName(err),
+                    stream.state.worker_curl_code,
+                    std.mem.sliceTo(&stream.state.errbuf, 0),
+                    total,
+                    @as(usize, 64 * 1024),
+                });
+                return err;
+            };
+            const chunk = maybe_chunk orelse break;
             defer allocator.free(chunk);
             total += chunk.len;
         }

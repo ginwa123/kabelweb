@@ -167,6 +167,8 @@ const SharedState = struct {
     url_effective: std.ArrayList(u8),
     headers: std.ArrayList(Header),
     worker_error: ?LocalError = null,
+    /// Raw libcurl code behind `worker_error`, kept for diagnostics (0 = none).
+    worker_curl_code: c_uint = 0,
     total_time_ms: u64 = 0,
     io: std.Io,
 
@@ -442,6 +444,7 @@ fn streamWorker(state: *SharedState) void {
                 "unknown error";
             log.info("curl_easy_perform failed: code={d} msg={s}", .{ rc, str_slice });
         }
+        state.worker_curl_code = rc;
         state.worker_error = mapStreamError(rc);
     }
 
