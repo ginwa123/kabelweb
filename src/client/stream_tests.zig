@@ -95,6 +95,27 @@ const streaming_tests = struct {
         /// Spawn the listen worker thread.
         pub fn start(self: *TestServer) !void {
             self.listener_thread = try std.Thread.spawn(.{}, listenFn, .{self.server});
+            // listenEventLoop() calls listen() from the spawned thread, and
+            // openStream() performs the connect on ITS worker thread - so a
+            // refused first connect surfaces asynchronously as
+            // error.ConnectionRefused inside next(), not from openStream.
+            // Probe until the server answers so tests never race the listener.
+            var probe = custom_http_client.Client.init(self.allocator);
+            defer probe.deinit();
+            var url_buf: [64]u8 = undefined;
+            const probe_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/", .{self.port});
+            var attempts: usize = 0;
+            while (true) : (attempts += 1) {
+                var resp = probe.perform(.{ .method = .GET, .url = probe_url }, .{}) catch |err| {
+                    if (attempts < 1000) {
+                        std.Io.sleep(self.io, .{ .nanoseconds = std.time.ns_per_ms }, .real) catch {};
+                        continue;
+                    }
+                    return err;
+                };
+                resp.deinit(self.allocator);
+                return;
+            }
         }
 
         pub fn url(self: *TestServer, path: []const u8) ![]u8 {
