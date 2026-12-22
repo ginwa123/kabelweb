@@ -26,6 +26,8 @@ pub const WsHandlerFn = *const fn (
     client_id: *[16]u8,
 ) anyerror!void;
 
+const ws_events = @import("websocket_events.zig");
+
 /// Middleware function. Runs BEFORE the route's handler if the route's group (or any enclosing group) registered the middleware via `use`. Middlewares are composed into a per-request `MiddlewareChain`: `chain.run` walks the slice in registration order (outermost group first, innermost last, route's own last). A middleware that wants to continue the chain MUST return whatever `chain.next(ctx, req, res)` returns. A middleware that wants to SHORT-CIRCUIT the chain (e.g. returning a 401 on auth failure) returns its own `HttpResponse` WITHOUT calling `chain.next(...)`. `req` and `res` are passed by value (matching `HandlerFn`); to add a header or mutate state, derive a new value via `res.setHeader(...)` (or similar builder methods) and pass THAT to `chain.next(...)`.
 pub const MiddlewareFn = *const fn (
     ctx: http_parser.HttpContext,
@@ -91,6 +93,9 @@ pub const Route = struct {
     handler: HandlerFn = defaultHandler,
     sse_handler: ?SseHandlerFn = null,
     ws_handler: ?WsHandlerFn = null,
+    /// Event-driven WebSocket callbacks (kept in the event loop, no thread per
+    /// connection). Mutually exclusive with `ws_handler`.
+    ws_events_handler: ?*const ws_events.Events = null,
     route_type: RouteType = .regular,
     /// Snapshot of middleware slice inherited from enclosing group(s) plus middlewares added directly on the route. Empty slice if the route has no middleware. Lives on the Router arena; the per-request `MiddlewareChain` borrows this slice.
     middlewares: []const MiddlewareFn = &.{},
@@ -232,6 +237,21 @@ pub const Group = struct {
     pub fn ws(self: *Group, path: []const u8, handler: WsHandlerFn) !void {
         const combined = try combinePrefix(self.router.arena, self.prefix, path);
         try self.appendRoute("GET", combined, defaultHandler, .websocket, null, handler);
+    }
+
+    /// Event-driven WebSocket route: the connection stays in the event loop
+    /// and `events.on_message` runs per frame on the loop thread. No thread is
+    /// spawned per connection (contrast with `ws`). Requires direct dispatch.
+    pub fn wsEvents(self: *Group, path: []const u8, events: *const ws_events.Events) !void {
+        const combined = try combinePrefix(self.router.arena, self.prefix, path);
+        try self.router.register(Route{
+            .method = "GET",
+            .path = combined,
+            .handler = defaultHandler,
+            .route_type = .websocket,
+            .ws_events_handler = events,
+            .middlewares = try self.router.arena.dupe(MiddlewareFn, self.middlewares.items),
+        });
     }
 
     /// Nested group. Inherits parent's prefix (concatenates with this new prefix, separated by '/' only when neither side has one) AND inherits parent's middlewares. After this call, both groups are independent — adding more middleware to the parent does NOT affect routes registered through the inner group.
@@ -409,6 +429,17 @@ pub fn ws(self: *Self, path: []const u8, handler: anytype) !void {
     });
 }
 
+/// Add an event-driven WebSocket route (connection stays in the event loop).
+pub fn wsEvents(self: *Self, path: []const u8, events: *const ws_events.Events) !void {
+    try self.register(Route{
+        .method = "GET",
+        .path = path,
+        .handler = undefined,
+        .ws_events_handler = events,
+        .route_type = .websocket,
+    });
+}
+
 /// Generic internal route adder — no middleware (use group for that).
 fn addRouteInternal(self: *Self, method: []const u8, path: []const u8, handler: anytype) !void {
     return self.addRouteInternalWithOpts(method, path, handler, .{});
@@ -448,6 +479,12 @@ pub const RouteResult = union(enum) {
         ctx: http_parser.HttpContext,
         req: http_parser.HttpRequest,
     },
+    websocket_events: struct {
+        events: *const ws_events.Events,
+        user: ?*anyopaque = null,
+        ctx: http_parser.HttpContext,
+        req: http_parser.HttpRequest,
+    },
 };
 
 /// Route matching and execution - returns the chain to execute. `req` is `*HttpRequest` (mutated to populate `req.params` from `:name` patterns); the returned `RouteResult` carries a snapshot value-copy of req with the populated params. The session pointer is already inside the request (`req.session`), so no separate session arg is needed. `ctx` is the per-request allocator + io (passed BY VALUE; HttpContext is a small 3-field struct). Per-request allocation: when a route has middlewares, this allocates a small `MiddlewareChain` struct on `ctx.allocator` (the per-request arena). When no middleware, we still allocate the chain (one pointer-sized struct per request); the overhead is negligible and keeps the listen loop branch-free.
@@ -478,6 +515,9 @@ pub fn matchRoute(
     // First registration wins, exactly like the old full scan.
     const idx = param_idx orelse exact_idx orelse return null;
     const route = self.routes.items[idx];
+    if (route.ws_events_handler) |events| {
+        return .{ .websocket_events = .{ .events = events, .ctx = ctx, .req = req.* } };
+    }
     if (route.ws_handler) |wsHandler| {
         return .{ .websocket = .{ .handler = wsHandler, .ctx = ctx, .req = req.* } };
     }
@@ -511,6 +551,7 @@ pub fn handleRoute(
             },
             .sse => return http_parser.notFound(std.heap.page_allocator),
             .websocket => return http_parser.notFound(std.heap.page_allocator),
+            .websocket_events => return http_parser.notFound(std.heap.page_allocator),
         }
     }
     return http_parser.notFound(std.heap.page_allocator);

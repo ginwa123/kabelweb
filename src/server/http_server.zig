@@ -18,6 +18,8 @@ pub const sse_manager = @import("sse_manager.zig");
 pub const ws_manager = @import("websocket_manager.zig");
 pub const ws_frames = @import("websocket_frames.zig");
 pub const ws_handshake = @import("websocket_handshake.zig");
+pub const ws_events = @import("websocket_events.zig");
+const ws_queue = @import("ws_queue.zig");
 pub const cronjob_manager = @import("cronjob_manager.zig");
 pub const Template = @import("template.zig");
 pub const readHtml = @import("read_html.zig").readHtml;
@@ -618,6 +620,41 @@ fn dispatchEventLoopRequest(
                 }
                 return .{ .hijack_ws = .{ .ctx = ctx_ptr, .run = runWsServe } };
             },
+            .websocket_events => |w| {
+                if (server.tls_ctx != null) {
+                    var res = HttpResponse.init(501, "Not Implemented", alloc)
+                        .withBody("WebSocket is not available over TLS yet.");
+                    res.keep_alive = false;
+                    return respond(server, &req, res);
+                }
+                if (!ws_handshake.isWebSocketRequest(&req)) {
+                    var res = HttpResponse.init(400, "Bad Request", alloc)
+                        .withBody("WebSocket upgrade required");
+                    res.keep_alive = false;
+                    return respond(server, &req, res);
+                }
+                const key = ws_handshake.extractWebSocketKey(&req) catch {
+                    var res = HttpResponse.init(400, "Bad Request", alloc)
+                        .withBody("missing Sec-WebSocket-Key");
+                    res.keep_alive = false;
+                    return respond(server, &req, res);
+                };
+                const accept_resp = ws_handshake.buildAcceptResponse(alloc, key) catch {
+                    var res = HttpResponse.init(500, "Internal Server Error", alloc)
+                        .withBody("handshake allocation failed");
+                    res.keep_alive = false;
+                    return respond(server, &req, res);
+                };
+                return .{ .ws_events = .{
+                    .events = w.events,
+                    .user = w.user,
+                    .handshake_response = accept_resp,
+                    .register_ctx = ctx_ptr,
+                    .register_fn = registerLoopWsClient,
+                    .unregister_ctx = ctx_ptr,
+                    .unregister_fn = unregisterLoopWsClient,
+                } };
+            },
             .sse => {
                 if (server.tls_ctx != null) {
                     var res = HttpResponse.init(501, "Not Implemented", alloc)
@@ -643,6 +680,19 @@ fn dispatchEventLoopRequest(
 fn wsWriteAdapter(ctx: ?*anyopaque, target_fd: i32, data: []const u8) anyerror!usize {
     const server_ptr: *GinwaServer = @ptrCast(@alignCast(ctx.?));
     return server_ptr.sendToClient(target_fd, data);
+}
+
+/// Event-loop WS registration hooks handed to the loop (which owns the fd and
+/// the outbox). The manager keeps the client visible to `broadcast` /
+/// `clientCount`; frames reach the socket through the loop's queue.
+fn registerLoopWsClient(ctx: *anyopaque, fd: i32, queue: *ws_queue.Queue) anyerror![16]u8 {
+    const server: *GinwaServer = @ptrCast(@alignCast(ctx));
+    return server.ws_manager.registerClientWithQueue(fd, queue);
+}
+
+fn unregisterLoopWsClient(ctx: *anyopaque, id: *const [16]u8) void {
+    const server: *GinwaServer = @ptrCast(@alignCast(ctx));
+    server.ws_manager.removeClient(id, .explicit);
 }
 
 fn runStaticServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: SocketFd, req_bytes: []const u8) void {
@@ -808,13 +858,20 @@ fn runWsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
         closeFd(fd);
         return;
     };
-    const ws = switch (result) {
-        .websocket => |w| w,
+    var blocking_handler: ?router.WsHandlerFn = null;
+    var events: ?*const ws_events.Events = null;
+    var events_user: ?*anyopaque = null;
+    switch (result) {
+        .websocket => |w| blocking_handler = w.handler,
+        .websocket_events => |w| {
+            events = w.events;
+            events_user = w.user;
+        },
         else => {
             closeFd(fd);
             return;
         },
-    };
+    }
     const stream: Stream = .{ .plain = fd };
     if (!ws_handshake.isWebSocketRequest(&req)) {
         const bad = http_parser.badRequest("WebSocket upgrade required", a);
@@ -845,9 +902,13 @@ fn runWsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
         closeFd(fd);
         return;
     };
-    ws.handler(ws.ctx, ws.req, ctx_ptr, fd, &client_id) catch |err| {
-        log.info("WebSocket handler error: {s}\n", .{@errorName(err)});
-    };
+    if (blocking_handler) |h| {
+        h(http_ctx, req, ctx_ptr, fd, &client_id) catch |err| {
+            log.info("WebSocket handler error: {s}\n", .{@errorName(err)});
+        };
+    } else if (events) |ev| {
+        runBlockingWsEvents(server, stream, a, ev, events_user, fd);
+    }
 
     const close_payload = "\x03\xe8"; // status 1000 normal closure
     const close_frame = ws_frames.encodeFrame(a, .{
@@ -860,6 +921,69 @@ fn runWsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: Soc
     }
     server.ws_manager.removeClient(&client_id, .explicit);
     closeFd(fd);
+}
+
+const BlockingWsSend = struct {
+    stream: Stream,
+    alloc: std.mem.Allocator,
+};
+
+fn blockingWsSend(ctx: *anyopaque, _: u64, opcode: ws_frames.Opcode, payload: []const u8) anyerror!void {
+    const st: *BlockingWsSend = @ptrCast(@alignCast(ctx));
+    var stack: [1024]u8 = undefined;
+    if (ws_frames.encodeFrameBuf(&stack, .{ .opcode = opcode, .payload = payload })) |frame| {
+        return st.stream.writeAll(frame);
+    }
+    const frame = try ws_frames.encodeFrame(st.alloc, .{ .opcode = opcode, .payload = payload });
+    defer st.alloc.free(frame);
+    return st.stream.writeAll(frame);
+}
+
+/// Blocking adapter for `Router.wsEvents` on the legacy thread-per-connection
+/// listener (the event loop has its own zero-thread path). Same callbacks,
+/// same frame handling; `send` writes through the blocking stream.
+fn runBlockingWsEvents(server: *GinwaServer, stream: Stream, a: std.mem.Allocator, events: *const ws_events.Events, user: ?*anyopaque, fd: i32) void {
+    var send_state = BlockingWsSend{ .stream = stream, .alloc = a };
+    const conn = ws_events.Conn{
+        .user = user,
+        .fd = fd,
+        .conn_id = 0,
+        .allocator = a,
+        .send_ctx = @ptrCast(&send_state),
+        .send_fn = blockingWsSend,
+    };
+    if (events.on_open) |f| f(conn);
+
+    var acc: std.ArrayListUnmanaged(u8) = .empty;
+    defer acc.deinit(a);
+    var tmp: [8192]u8 = undefined;
+    var done = false;
+    while (!done) {
+        const n = server.recvFromClient(fd, &tmp) catch break;
+        if (n == 0) break;
+        acc.appendSlice(a, tmp[0..n]) catch break;
+        var consumed: usize = 0;
+        while (ws_frames.frameWireLen(acc.items[consumed..])) |wire| {
+            const view = ws_frames.parseFrameView(acc.items[consumed..][0..wire]) catch {
+                done = true;
+                break;
+            } orelse break;
+            switch (view.opcode) {
+                .text, .binary, .continuation => events.on_message(conn, view.opcode, view.payload),
+                .ping => blockingWsSend(conn.send_ctx, 0, .pong, view.payload) catch {},
+                .pong => {},
+                .close => done = true,
+            }
+            consumed += wire;
+            if (done) break;
+        }
+        if (consumed > 0 and !done) {
+            const rest = acc.items.len - consumed;
+            std.mem.copyForwards(u8, acc.items[0..rest], acc.items[consumed..]);
+            acc.shrinkRetainingCapacity(rest);
+        }
+    }
+    if (events.on_close) |f| f(conn);
 }
 
 fn runH2Serve(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: SocketFd, data: []const u8) void {
@@ -964,6 +1088,17 @@ fn runTlsServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
                 break; // static responses are unframed: never reuse
             },
             .hijack_sse, .hijack_ws => break,
+            .ws_events => {
+                // The TLS loop has no event-loop fd to hand the WS connection
+                // to, and the blocking adapter needs the raw fd.
+                var res = HttpResponse.init(501, "Not Implemented", a)
+                    .withBody("WebSocket is not available over TLS yet.");
+                res.keep_alive = false;
+                const bytes = res.toBytes() catch break;
+                defer a.free(bytes);
+                stream.writeAll(bytes) catch {};
+                break;
+            },
         }
         rb.deinit();
     }

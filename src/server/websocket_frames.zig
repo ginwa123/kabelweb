@@ -69,6 +69,118 @@ pub fn encodeFrame(allocator: std.mem.Allocator, input: EncodeInput) ![]u8 {
     return buf.toOwnedSlice(allocator);
 }
 
+/// Wire length of the first frame in `buf`, or null when it is not complete.
+/// `FrameView` reports it too, but callers need this to decide how many bytes
+/// to hand the parser in the first place.
+pub fn frameWireLen(buf: []const u8) ?usize {
+    if (buf.len < 2) return null;
+    const b1 = buf[1];
+    var len: usize = b1 & 0x7f;
+    var off: usize = 2;
+    if (len == 126) {
+        if (buf.len < 4) return null;
+        len = std.mem.readInt(u16, buf[2..4], .big);
+        off = 4;
+    } else if (len == 127) {
+        if (buf.len < 10) return null;
+        len = std.math.cast(usize, std.mem.readInt(u64, buf[2..10], .big)) orelse return null;
+        off = 10;
+    }
+    if ((b1 & 0x80) != 0) off += 4; // client mask key
+    if (buf.len < off + len) return null;
+    return off + len;
+}
+
+/// A zero-allocation view over one frame already sitting in a mutable buffer.
+/// `payload` points into that buffer (client masks are removed in place), so it
+/// is only valid until the buffer is consumed or reused. This is the hot-path
+/// counterpart of `Frame`, which copies the payload into a fresh allocation.
+pub const FrameView = struct {
+    fin: bool,
+    opcode: Opcode,
+    payload: []u8,
+    /// Bytes this frame occupies on the wire (header + mask key + payload).
+    wire_len: usize,
+};
+
+/// Parse one complete frame from `wire` without allocating. Returns null when
+/// the buffer does not hold the whole frame yet (the caller reads more and
+/// retries). Client frames are unmasked in place, so `wire` must be mutable.
+/// Errors: `InvalidOpcode`, `UnmaskedFrameFromClient`.
+pub fn parseFrameView(wire: []u8) !?FrameView {
+    if (wire.len < 2) return null;
+    const b0 = wire[0];
+    const b1 = wire[1];
+
+    const fin = (b0 & 0x80) != 0;
+    const opcode_raw: u4 = @truncate(@as(u8, @intCast(b0 & 0x0F)));
+    const opcode: Opcode = switch (opcode_raw) {
+        0x0 => .continuation,
+        0x1 => .text,
+        0x2 => .binary,
+        0x8 => .close,
+        0x9 => .ping,
+        0xA => .pong,
+        else => return error.InvalidOpcode,
+    };
+
+    const masked = (b1 & 0x80) != 0;
+    if (!masked) return error.UnmaskedFrameFromClient;
+
+    const len7 = b1 & 0x7F;
+    var payload_len: usize = 0;
+    var offset: usize = 2;
+    if (len7 < 126) {
+        payload_len = len7;
+    } else if (len7 == 126) {
+        if (wire.len < offset + 2) return null;
+        payload_len = (@as(u16, wire[offset]) << 8) | @as(u16, wire[offset + 1]);
+        offset += 2;
+    } else {
+        if (wire.len < offset + 8) return null;
+        var len64: u64 = 0;
+        for (0..8) |i| len64 = (len64 << 8) | @as(u64, wire[offset + i]);
+        payload_len = std.math.cast(usize, len64) orelse return error.InvalidOpcode;
+        offset += 8;
+    }
+
+    if (wire.len < offset + 4) return null; // mask key
+    const mask_key: [4]u8 = wire[offset..][0..4].*;
+    offset += 4;
+
+    if (wire.len < offset + payload_len) return null;
+    for (wire[offset .. offset + payload_len], 0..) |*byte, i| byte.* ^= mask_key[i % 4];
+
+    return .{
+        .fin = fin,
+        .opcode = opcode,
+        .payload = wire[offset .. offset + payload_len],
+        .wire_len = offset + payload_len,
+    };
+}
+
+/// Encode one server frame into `dst` without allocating. Returns null when
+/// `dst` is too small (callers fall back to the allocating `encodeFrame`).
+pub fn encodeFrameBuf(dst: []u8, input: EncodeInput) ?[]const u8 {
+    const plen = input.payload.len;
+    var header: usize = 2;
+    if (plen > 125 and plen <= 0xFFFF) header = 4 else if (plen > 0xFFFF) header = 10;
+    if (dst.len < header + plen) return null;
+
+    dst[0] = 0x80 | @as(u8, @backingInt(input.opcode));
+    if (plen <= 125) {
+        dst[1] = @intCast(plen);
+    } else if (plen <= 0xFFFF) {
+        dst[1] = 126;
+        std.mem.writeInt(u16, dst[2..4], @intCast(plen), .big);
+    } else {
+        dst[1] = 127;
+        std.mem.writeInt(u64, dst[2..10], plen, .big);
+    }
+    @memcpy(dst[header..][0..plen], input.payload);
+    return dst[0 .. header + plen];
+}
+
 /// Parse a complete WebSocket frame from raw bytes. The wire buffer must contain the entire frame (header + masking key + payload). For streaming parsing, the caller should read more bytes until `parseFrame` succeeds — see `error.IncompleteFrame` for the recoverable case. Errors: - `error.IncompleteFrame` — the wire buffer is too short for the declared payload length. Caller should read more bytes and retry. - `error.UnmaskedFrameFromClient` — RFC 6455 §5.1 violation (server-side only). - `error.InvalidOpcode` — reserved opcode received.
 pub fn parseFrame(allocator: std.mem.Allocator, wire: []const u8) !Frame {
     if (wire.len < 2) return error.IncompleteFrame;
@@ -464,6 +576,30 @@ const websocket_frames_tests = struct {
         ws_frames.unmask(&buf, key);
 
         try testing.expectEqualSlices(u8, payload, &buf);
+    }
+
+    // ============================================================================ zero-alloc view / encode tests ============================================================================
+
+    test "parseFrameView: masked client frame is unmasked in place without allocating" {
+        var wire = [_]u8{ 0x81, 0x85, 1, 2, 3, 4, 'h' ^ 1, 'e' ^ 2, 'l' ^ 3, 'l' ^ 4, 'o' ^ 1 };
+        const view = (try ws_frames.parseFrameView(&wire)).?;
+        try testing.expectEqual(ws_frames.Opcode.text, view.opcode);
+        try testing.expectEqualStrings("hello", view.payload);
+        try testing.expectEqual(@as(usize, 11), view.wire_len);
+    }
+
+    test "parseFrameView: incomplete buffer returns null, unmasked is rejected" {
+        var partial = [_]u8{ 0x81, 0x85, 1, 2, 3, 4, 'h' ^ 1 };
+        try testing.expect((try ws_frames.parseFrameView(&partial)) == null);
+        var unmasked = [_]u8{ 0x81, 0x05, 'h', 'e', 'l', 'l', 'o' };
+        try testing.expectError(error.UnmaskedFrameFromClient, ws_frames.parseFrameView(&unmasked));
+    }
+
+    test "encodeFrameBuf: matches the allocating encoder, null when too small" {
+        var buf: [32]u8 = undefined;
+        const framed = ws_frames.encodeFrameBuf(&buf, .{ .opcode = .text, .payload = "abc" }).?;
+        try testing.expectEqualSlices(u8, &[_]u8{ 0x81, 3, 'a', 'b', 'c' }, framed);
+        try testing.expect(ws_frames.encodeFrameBuf(buf[0..3], .{ .opcode = .text, .payload = "abc" }) == null);
     }
 };
 

@@ -1,6 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const http_parser = @import("http_parser.zig");
+const ws_events = @import("websocket_events.zig");
+const ws_queue = @import("ws_queue.zig");
 const HttpRequest = http_parser.HttpRequest;
 const HttpResponse = http_parser.HttpResponse;
 const HttpContext = http_parser.HttpContext;
@@ -16,6 +18,14 @@ pub const Config = struct {
     header_timeout_ms: i64 = 5_000,
     max_request_bytes: usize = 8 * 1024 * 1024,
     max_requests_per_conn: u32 = 1000,
+    /// Largest single WebSocket frame accepted on an event-loop connection.
+    max_ws_message_bytes: usize = 1024 * 1024,
+    /// Per-connection WebSocket outbox cap; a slower peer is closed instead of
+    /// letting the outbox grow without bound.
+    max_ws_outbox_bytes: usize = 4 * 1024 * 1024,
+    /// How many connections one loop writes per broadcast slice. Small enough
+    /// that reads interleave with the fan-out; 0 = write the whole tick at once.
+    ws_bcast_slice: usize = 64,
     loop_id: usize = 0,
     /// Four event loops: measured best for HTTP and SQLite throughput; PostgreSQL wants one per pooled connection.
     /// Windows serving is single-loop only, so the default there is 1.
@@ -55,6 +65,23 @@ pub const DispatchResult = union(enum) {
     hijack_static: Hijack,
     hijack_sse: Hijack,
     hijack_ws: Hijack,
+    /// Event-driven WebSocket: the loop keeps the fd, answers the handshake,
+    /// and delivers frames to `events` on the loop thread.
+    ws_events: WsEventsHijack,
+};
+
+/// Everything the event loop needs to adopt a WebSocket connection without
+/// spawning a thread. Built by the HTTP layer (which owns the manager and the
+/// route table) so the loop stays decoupled from both.
+pub const WsEventsHijack = struct {
+    events: *const ws_events.Events,
+    user: ?*anyopaque = null,
+    /// Full 101 response, allocated on the dispatch arena (copied by the loop).
+    handshake_response: []const u8,
+    register_ctx: *anyopaque,
+    register_fn: *const fn (ctx: *anyopaque, fd: i32, queue: *ws_queue.Queue) anyerror![16]u8,
+    unregister_ctx: *anyopaque,
+    unregister_fn: *const fn (ctx: *anyopaque, id: *const [16]u8) void,
 };
 
 pub const ConnState = enum {
@@ -77,6 +104,16 @@ pub const Conn = struct {
     pending: bool = false,
     h1_confirmed: bool = false,
     closed: bool = false,
+    /// Poller registration mask: bit0 = readable (always), bit1 = writable.
+    poll_mask: u8 = 1,
+    /// Event-driven WebSocket connection: read_buf is the inbound frame
+    /// accumulator and write_buf the outbound queue.
+    ws: bool = false,
+    ws_events: ?*const ws_events.Events = null,
+    ws_user: ?*anyopaque = null,
+    ws_client_id: [16]u8 = undefined,
+    ws_unregister_ctx: ?*anyopaque = null,
+    ws_unregister_fn: ?*const fn (ctx: *anyopaque, id: *const [16]u8) void = null,
 
     pub fn deinit(self: *Conn, alloc: std.mem.Allocator) void {
         self.read_buf.deinit(alloc);

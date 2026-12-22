@@ -171,7 +171,7 @@ fn dispatch(
             return toResponse(alloc, server, &hreq, &final_res, pairs, status, body);
         },
         // Streaming transports are HTTP/1.1-only in phase 1 — a browser still uses the h1 connection for them, and an h2 client gets an explicit answer instead of a hang (see docs/http2.md).
-        .sse, .websocket => {
+        .sse, .websocket, .websocket_events => {
             status.* = 501;
             pairs.clearRetainingCapacity();
             body.* = "SSE and WebSocket routes are not available over HTTP/2; use HTTP/1.1";
