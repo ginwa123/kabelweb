@@ -9,7 +9,7 @@
 //! One queue per event loop; `target_fd == -1` means "every WebSocket
 //! connection on this loop" (broadcast), otherwise only that fd.
 const std = @import("std");
-const posix = std.posix;
+const nb = @import("nb_socket.zig");
 
 pub const Item = struct {
     /// Owned encoded frame (the queue allocator owns it until popped).
@@ -49,7 +49,8 @@ pub const Queue = struct {
         self.lock.unlock();
         if (self.wake_fd >= 0) {
             const b = [1]u8{0};
-            _ = posix.system.write(self.wake_fd, &b, 1);
+            // nb handles the Windows SOCKET vs POSIX fd difference.
+            _ = nb.sendNonBlocking(self.wake_fd, &b) catch 0;
         }
     }
 
