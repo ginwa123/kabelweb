@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const ws_queue = @import("ws_queue.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
@@ -26,6 +27,10 @@ pub const WsClient = struct {
     write: WriteFn,
     /// Opaque user data passed to the write callback. The manager does not interpret this — it's a passthrough for the callback.
     write_ctx: ?*anyopaque,
+    /// Event-loop clients: outbound frames are queued here instead of written
+    /// from the calling thread (the loop owns the socket). When set, `write`
+    /// is never invoked.
+    queue: ?*ws_queue.Queue = null,
     alive: bool = true,
 
     pub fn allocator(self: *WsClient) std.mem.Allocator {
@@ -103,6 +108,30 @@ pub const WsManager = struct {
         return id;
     }
 
+    fn noopWrite(_: ?*anyopaque, _: i32, data: []const u8) anyerror!usize {
+        return data.len;
+    }
+
+    /// Register an event-loop client: frames for it are queued on `queue` and
+    /// written by the loop that owns the socket, never by the caller.
+    pub fn registerClientWithQueue(self: *WsManager, fd: i32, queue: *ws_queue.Queue) ![16]u8 {
+        const id = self.nextId();
+        const client = try self.allocator.create(WsClient);
+        client.* = .{
+            .id = id,
+            .fd = fd,
+            .arena = std.heap.ArenaAllocator.init(self.parent_allocator),
+            .write = noopWrite,
+            .write_ctx = null,
+            .queue = queue,
+            .alive = true,
+        };
+        while (!self.lock.tryLock()) std.atomic.spinLoopHint();
+        defer self.lock.unlock();
+        try self.clients.append(self.allocator, client);
+        return id;
+    }
+
     /// Remove a client by id. Idempotent — removing an unknown id is a no-op.
     pub fn removeClient(self: *WsManager, id: *const [16]u8, _: RemoveReason) void {
         while (!self.lock.tryLock()) std.atomic.spinLoopHint();
@@ -131,17 +160,57 @@ pub const WsManager = struct {
         const encoded = try encodeFrameOwned(self.allocator, .text, message);
         defer self.allocator.free(encoded);
 
-        // Snapshot the client list under the lock so we don't hold the lock across the writes (which can be slow and may trigger removeClient from another thread).
+        // Snapshot BY VALUE under the lock: a loop thread may remove and free
+        // a client while we fan out, so holding *WsClient pointers past the
+        // unlock would be a use-after-free.
+        const Snap = struct {
+            id: [16]u8,
+            fd: i32,
+            write: WriteFn,
+            write_ctx: ?*anyopaque,
+            queue: ?*ws_queue.Queue,
+        };
         while (!self.lock.tryLock()) std.atomic.spinLoopHint();
-        const snapshot = try self.allocator.dupe(*WsClient, self.clients.items);
+        const snapshot = self.allocator.alloc(Snap, self.clients.items.len) catch {
+            self.lock.unlock();
+            return error.OutOfMemory;
+        };
+        for (self.clients.items, 0..) |client, i| {
+            snapshot[i] = .{
+                .id = client.id,
+                .fd = client.fd,
+                .write = client.write,
+                .write_ctx = client.write_ctx,
+                .queue = client.queue,
+            };
+        }
         self.lock.unlock();
-
         defer self.allocator.free(snapshot);
 
+        // Event-loop clients are grouped by their loop's queue: one queued
+        // frame per loop fans out to every connection that loop owns, instead
+        // of one cross-thread enqueue per client.
+        var seen: [16]*ws_queue.Queue = undefined;
+        var seen_n: usize = 0;
         for (snapshot) |client| {
+            if (client.queue) |q| {
+                var dup = false;
+                for (seen[0..seen_n]) |s| {
+                    if (s == q) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                if (seen_n < seen.len) {
+                    seen[seen_n] = q;
+                    seen_n += 1;
+                }
+                q.enqueue(encoded, -1);
+                continue;
+            }
             // write returns !usize — discard the success count, propagate errors.
             _ = client.write(client.write_ctx, client.fd, encoded) catch |err| {
-                // Write failed → drop the client. The removeClient path re-takes the lock; that's safe because we already released it before the loop.
                 self.removeClient(&client.id, .write_failed);
                 return err;
             };
@@ -158,6 +227,10 @@ pub const WsManager = struct {
             if (std.mem.eql(u8, &client.id, client_id)) {
                 const encoded = try encodeFrameOwned(self.allocator, .text, message);
                 defer self.allocator.free(encoded);
+                if (client.queue) |q| {
+                    q.enqueue(encoded, client.fd);
+                    return;
+                }
                 // write returns !usize — discard the success count, propagate errors.
                 _ = client.write(client.write_ctx, client.fd, encoded) catch |err| {
                     // Note: we already hold the lock; removeClient will spin-wait for it. Easiest path: mark dead and let the next call clean up. For simplicity we just return the error.

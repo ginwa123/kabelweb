@@ -313,6 +313,7 @@ const complex_cases_extra_tests = struct {
             },
             .sse => return error.UnexpectedSse,
             .websocket => return error.UnexpectedWebSocket,
+            .websocket_events => return error.UnexpectedWebSocket,
         }
     }
 

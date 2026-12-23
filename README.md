@@ -488,6 +488,41 @@ Test with `websocat` / `wscat`:
 websocat ws://127.0.0.1:29590/ws
 ```
 
+### Event-driven WebSocket (no thread per connection)
+
+`Router.ws` keeps one worker thread parked on the socket for the whole
+connection. For thousands of long-lived connections use `wsEvents` instead:
+the connection stays in the event loop, frames are parsed there, and your
+callbacks run on the loop thread.
+
+```zig
+fn onMessage(conn: S.ws_events.Conn, opcode: S.ws_frames.Opcode, payload: []const u8) void {
+    conn.send(opcode, payload) catch {}; // echo
+}
+
+const ws_cfg = S.ws_events.Events{ .on_message = onMessage };
+try gs.router.wsEvents("/ws", &ws_cfg);
+```
+
+Callbacks:
+
+- `on_open(conn)` — once the handshake is answered.
+- `on_message(conn, opcode, payload)` — per data frame. `payload` points into
+  the connection's read buffer and is only valid during the call.
+- `on_close(conn)` — when the connection closes.
+
+`conn.send(opcode, payload)` queues the frame on a non-blocking outbox; it
+never blocks the loop. `conn.user` is the per-route pointer passed to
+`wsEvents`. Ping frames are answered automatically, and
+`gs.ws_manager.broadcast(...)` is fanned out by the loops that own the
+connections (one queued frame per loop, not per client). Limits and tuning:
+`max_ws_message_bytes`, `max_ws_outbox_bytes`, `ws_bcast_slice` in the
+`listenEventLoop` config.
+
+Requires `listenEventLoop` with `dispatch_mode = .direct` (the default). The
+legacy `listen` path serves it through a blocking adapter; `worker_pool`
+dispatch answers 501.
+
 ---
 
 ## Templates usage

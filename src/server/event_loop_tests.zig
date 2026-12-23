@@ -253,6 +253,161 @@ const event_loop_tests = struct {
         try std.testing.expect(loop.stats.served >= 2);
     }
 
+    // ---- event-driven WebSocket through the loop ----------------------------
+    const ws_frames = @import("websocket_frames.zig");
+    const ws_events = @import("websocket_events.zig");
+    const ws_queue = @import("ws_queue.zig");
+
+    const WsTestCtx = struct {
+        queue: ?*ws_queue.Queue = null,
+        id: [16]u8 = @splat(7),
+    };
+
+    fn wsRegister(ctx: *anyopaque, _: i32, q: *ws_queue.Queue) anyerror![16]u8 {
+        const c: *WsTestCtx = @ptrCast(@alignCast(ctx));
+        c.queue = q;
+        return c.id;
+    }
+
+    fn wsUnregister(_: *anyopaque, _: *const [16]u8) void {}
+
+    fn wsOnMessage(conn: ws_events.Conn, opcode: ws_frames.Opcode, payload: []const u8) void {
+        conn.send(opcode, payload) catch {};
+    }
+
+    const ws_events_cfg = ws_events.Events{ .on_message = wsOnMessage };
+
+    fn wsDispatch(ctxp: *anyopaque, alloc: std.mem.Allocator, _: []const u8, _: *const event_loop.HttpRequest, _: event_loop.HttpContext) anyerror!event_loop.DispatchResult {
+        const resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: dGVzdA==\r\n\r\n";
+        const owned = try alloc.dupe(u8, resp);
+        return .{ .ws_events = .{
+            .events = &ws_events_cfg,
+            .handshake_response = owned,
+            .register_ctx = ctxp,
+            .register_fn = wsRegister,
+            .unregister_ctx = ctxp,
+            .unregister_fn = wsUnregister,
+        } };
+    }
+
+    fn readHandshakeResponse(fd: i32, buf: []u8) ![]u8 {
+        var len: usize = 0;
+        while (true) {
+            if (std.mem.indexOf(u8, buf[0..len], "\r\n\r\n") != null) return buf[0..len];
+            if (len >= buf.len) return error.TooMuch;
+            const n = try test_tcp.read(fd, buf[len..]);
+            if (n == 0) return error.Closed;
+            len += n;
+        }
+    }
+
+    fn readExact(fd: i32, out: []u8) !void {
+        var got: usize = 0;
+        while (got < out.len) {
+            const n = try test_tcp.read(fd, out[got..]);
+            if (n == 0) return error.Closed;
+            got += n;
+        }
+    }
+
+    const ServerFrame = struct { opcode: ws_frames.Opcode, payload: []u8 };
+
+    fn readServerFrame(fd: i32, buf: []u8) !ServerFrame {
+        var hdr: [2]u8 = undefined;
+        try readExact(fd, &hdr);
+        var plen: usize = hdr[1] & 0x7f;
+        if (plen == 126) {
+            var ext: [2]u8 = undefined;
+            try readExact(fd, &ext);
+            plen = std.mem.readInt(u16, &ext, .big);
+        } else if (plen == 127) {
+            var ext: [8]u8 = undefined;
+            try readExact(fd, &ext);
+            plen = std.math.cast(usize, std.mem.readInt(u64, &ext, .big)) orelse return error.TooBig;
+        }
+        if (plen > buf.len) return error.TooBig;
+        try readExact(fd, buf[0..plen]);
+        const opcode: ws_frames.Opcode = switch (hdr[0] & 0x0f) {
+            0x1 => .text,
+            0x2 => .binary,
+            0x8 => .close,
+            0x9 => .ping,
+            0xA => .pong,
+            else => .continuation,
+        };
+        return .{ .opcode = opcode, .payload = buf[0..plen] };
+    }
+
+    fn maskedTextFrame(buf: []u8, payload: []const u8, key: [4]u8) []const u8 {
+        buf[0] = 0x81;
+        buf[1] = 0x80 | @as(u8, @intCast(payload.len));
+        @memcpy(buf[2..6], &key);
+        for (payload, 0..) |b, i| buf[6 + i] = b ^ key[i & 3];
+        return buf[0 .. 6 + payload.len];
+    }
+
+    test "event loop: wsEvents echoes frames and delivers queued broadcasts" {
+        const alloc = std.testing.allocator;
+
+        const listener = try test_tcp.listenEphemeral();
+        const lfd = listener.fd;
+        const port = listener.port;
+        defer test_tcp.close(lfd);
+
+        var loop = EventLoop.init(alloc, std.testing.io, .{
+            .max_conns = 16,
+            .idle_timeout_ms = 5_000,
+            .header_timeout_ms = 2_000,
+        });
+        defer loop.deinit();
+
+        var ws_ctx = WsTestCtx{};
+        const http_ctx: event_loop.HttpContext = .{ .allocator = alloc, .io = std.testing.io };
+        const t = try std.Thread.spawn(.{}, struct {
+            fn run(l: *EventLoop, fd: i32, ctxp: *WsTestCtx, hctx: event_loop.HttpContext) void {
+                l.run(fd, wsDispatch, @ptrCast(ctxp), hctx) catch {};
+            }
+        }.run, .{ &loop, lfd, &ws_ctx, http_ctx });
+        defer {
+            loop.requestShutdown();
+            if (tcpConnect(port)) |w| {
+                test_tcp.close(w);
+            } else |_| {}
+            t.join();
+        }
+
+        std.Io.sleep(std.testing.io, .{ .nanoseconds = 50 * std.time.ns_per_ms }, .real) catch {};
+
+        const cfd = try tcpConnect(port);
+        defer test_tcp.close(cfd);
+
+        const req = "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" ++
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        try writeAll(cfd, req);
+        var hs_buf: [1024]u8 = undefined;
+        const hs = try readHandshakeResponse(cfd, &hs_buf);
+        try std.testing.expect(std.mem.indexOf(u8, hs, "101") != null);
+
+        // Echo: a masked client text frame comes back as a server text frame.
+        var frame_buf: [64]u8 = undefined;
+        try writeAll(cfd, maskedTextFrame(&frame_buf, "hello-ws", .{ 1, 2, 3, 4 }));
+        var read_buf: [256]u8 = undefined;
+        const echoed = try readServerFrame(cfd, &read_buf);
+        try std.testing.expectEqual(ws_frames.Opcode.text, echoed.opcode);
+        try std.testing.expectEqualStrings("hello-ws", echoed.payload);
+
+        // Broadcast: enqueue from this thread (as the manager does) and expect
+        // the loop to fan it out to the connection.
+        const q = ws_ctx.queue.?;
+        const bcast = try ws_frames.encodeFrame(alloc, .{ .opcode = .text, .payload = "tick" });
+        defer alloc.free(bcast);
+        q.enqueue(bcast, -1);
+        var read_buf2: [256]u8 = undefined;
+        const got = try readServerFrame(cfd, &read_buf2);
+        try std.testing.expectEqual(ws_frames.Opcode.text, got.opcode);
+        try std.testing.expectEqualStrings("tick", got.payload);
+    }
+
     const HamCtx = struct {
         hijacks: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
         responded: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),

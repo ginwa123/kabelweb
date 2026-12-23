@@ -7,6 +7,11 @@ const http_parser = @import("http_parser.zig");
 const worker_pool_mod = @import("worker_pool.zig");
 const connection_reader = @import("connection_reader.zig");
 const h2_constants = @import("http2/constants.zig");
+const ws_frames = @import("websocket_frames.zig");
+const ws_events = @import("websocket_events.zig");
+const ws_queue = @import("ws_queue.zig");
+const Poller = @import("poller.zig").Poller;
+const PollerEvent = @import("poller.zig").Event;
 
 pub const HttpRequest = http_parser.HttpRequest;
 pub const HttpResponse = http_parser.HttpResponse;
@@ -117,6 +122,15 @@ pub const EventLoop = struct {
     compl_dropped: u64 = 0,
     wake_read: i32 = -1,
     wake_write: i32 = -1,
+    /// Outbound frames queued by other threads (broadcast / targeted send).
+    ws_queue: ws_queue.Queue = .{},
+    /// Set while `run` is active; the readiness poller (epoll on Linux).
+    poller: ?*Poller = null,
+    /// A broadcast frame currently being fanned out in slices so the loop
+    /// keeps serving reads between write bursts.
+    pending_bcast: ?[]u8 = null,
+    pending_bcast_pos: usize = 0,
+    pending_bcast_end: usize = 0,
 
     pub fn init(alloc: std.mem.Allocator, io: std.Io, cfg: Config) EventLoop {
         return .{ .alloc = alloc, .io = io, .cfg = cfg };
@@ -146,6 +160,8 @@ pub const EventLoop = struct {
         }
         for (self.hijack_threads.items) |t| t.join();
         self.hijack_threads.deinit(self.alloc);
+        if (self.pending_bcast) |f| self.alloc.free(f);
+        self.pending_bcast = null;
         self.freeCompletions();
         self.completions.deinit(self.alloc);
         for (self.conns.items) |*c| {
@@ -180,7 +196,24 @@ pub const EventLoop = struct {
     }
 
     fn removeAt(self: *EventLoop, idx: usize, reason: enum { idle, err }) void {
+        // WebSocket teardown owns a manager entry and an app callback. Run both
+        // while the connection is still addressable, and mark it closed first so
+        // a callback that tries to send hits ClientGone instead of recursing
+        // into this function.
+        if (idx < self.conns.items.len and self.conns.items[idx].ws) {
+            self.conns.items[idx].closed = true;
+            if (self.conns.items[idx].ws_events) |ev| {
+                if (ev.on_close) |f| f(self.makeWsConn(idx));
+            }
+            if (idx < self.conns.items.len) {
+                const c2 = &self.conns.items[idx];
+                if (c2.ws_unregister_fn) |f| f(c2.ws_unregister_ctx.?, &c2.ws_client_id);
+                c2.ws_unregister_fn = null;
+            }
+            if (idx >= self.conns.items.len) return;
+        }
         var c = self.swapRemoveConn(idx);
+        if (self.poller) |p| p.del(c.fd);
         closeFd(c.fd);
         c.deinit(self.alloc);
         if (reason == .idle) self.stats.closed_idle += 1 else self.stats.closed_error += 1;
@@ -189,6 +222,7 @@ pub const EventLoop = struct {
     // Transfer fd ownership to the hijack worker without closing it here.
     fn forgetConn(self: *EventLoop, idx: usize) void {
         var c = self.swapRemoveConn(idx);
+        if (self.poller) |p| p.del(c.fd);
         while (!self.hijack_lock.tryLock()) std.atomic.spinLoopHint();
         self.hijacked_fds.append(self.alloc, c.fd) catch {};
         self.hijack_lock.unlock();
@@ -224,18 +258,24 @@ pub const EventLoop = struct {
             p.deinit();
             self.request_pool = null;
         };
-        if (use_pool) {
+        // The wake pipe is not pool-only anymore: cross-thread WebSocket
+        // broadcast delivery wakes each loop through it in every dispatch mode.
+        {
             const pair = try nb.socketPair();
             self.wake_read = pair.read;
             self.wake_write = pair.write;
-            errdefer {
-                if (self.wake_read != -1) {
-                    closeFd(self.wake_read);
-                    closeFd(self.wake_write);
-                    self.wake_read = -1;
-                    self.wake_write = -1;
-                }
-            }
+            nb.setNonBlocking(self.wake_write) catch {};
+        }
+        defer if (self.wake_read != -1) {
+            closeFd(self.wake_read);
+            closeFd(self.wake_write);
+            self.wake_read = -1;
+            self.wake_write = -1;
+        };
+        self.ws_queue = ws_queue.Queue.init(self.alloc, self.wake_write);
+        defer self.ws_queue.deinit();
+
+        if (use_pool) {
             self.pool = try worker_pool_mod.WorkerPool.init(self.alloc, self.io, .{
                 .thread_count = self.cfg.worker_threads,
                 .queue_depth = self.cfg.worker_queue_depth,
@@ -259,73 +299,66 @@ pub const EventLoop = struct {
             p.deinit();
             self.pool = null;
             self.freeCompletions();
-            closeFd(self.wake_read);
-            closeFd(self.wake_write);
-            self.wake_read = -1;
-            self.wake_write = -1;
         };
 
-        // Sized by max_conns: the old fixed 4096-entry stack buffer deadlocked the
-        // loop once acceptDrain pushed the conn list past it (the loop slept forever
-        // instead of polling a subset).
-        const poll_cap: usize = @max(self.cfg.max_conns, 4096) + 2;
-        const pollfds_buf = try self.alloc.alloc(nb.PollFd, poll_cap);
-        defer self.alloc.free(pollfds_buf);
-        const poll_ids_buf = try self.alloc.alloc(u64, poll_cap);
-        defer self.alloc.free(poll_ids_buf);
+        var poller = try Poller.init(self.alloc);
+        defer poller.deinit();
+        self.poller = &poller;
+        defer self.poller = null;
+        // Reserved ids: 0 = listener, maxInt = wake pipe. Connection ids start
+        // at 1 and can never collide with either.
+        const listener_id: u64 = 0;
+        const wake_id: u64 = std.math.maxInt(u64);
+        try poller.add(listener_fd, listener_id, .{});
+        try poller.add(self.wake_read, wake_id, .{});
+
+        // epoll returns only ready fds; a bounded buffer is enough because the
+        // rest stay queued for the next wait (level-triggered).
+        const event_cap: usize = @min(@max(self.cfg.max_conns, 4096) + 2, 8192);
+        const events_buf = try self.alloc.alloc(PollerEvent, event_cap);
+        defer self.alloc.free(events_buf);
 
         while (self.running.load(.monotonic)) {
-            const extra: usize = if (use_pool) 2 else 1;
-            pollfds_buf[0] = nb.pollIn(listener_fd);
-            const conn_base: usize = extra;
-            if (use_pool) pollfds_buf[1] = nb.pollIn(self.wake_read);
-            var n_polled: usize = 0;
-            for (self.conns.items) |*c| {
-                if (c.pending) continue;
-                // Full poll set: serve a subset this round. The rest are served as
-                // earlier conns are responded to / hijacked and leave the list.
-                if (conn_base + n_polled >= pollfds_buf.len) break;
-                poll_ids_buf[n_polled] = c.id;
-                pollfds_buf[conn_base + n_polled] = if (c.state == .writing)
-                    nb.pollInOut(c.fd)
-                else
-                    nb.pollIn(c.fd);
-                n_polled += 1;
-            }
+            // Finish (a slice of) the pending broadcast before polling again.
+            self.pumpBcast();
             const timeout = self.pollTimeoutMs();
-            const ready = try nb.pollOnce(pollfds_buf[0 .. n_polled + extra], timeout);
+            const n_ready = poller.wait(events_buf, timeout) catch break;
 
             if (!self.running.load(.monotonic)) break;
-            _ = ready;
 
-            if ((pollfds_buf[0].revents & nb.POLL.IN) != 0) {
-                const before = self.conns.items.len;
-                self.acceptDrain();
-                if (self.cfg.tls_enabled) self.hijackNewConns(before);
-            }
-            if (nb.isErrorHungup(pollfds_buf[0].revents)) {
-                break;
-            }
-
-            if (use_pool and (pollfds_buf[1].revents & nb.POLL.IN) != 0) {
-                self.drainCompletions();
-                if (!self.running.load(.monotonic)) break;
-            }
-
-            var i: usize = n_polled;
-            while (i > 0) {
-                i -= 1;
-                const re = pollfds_buf[conn_base + i].revents;
-                if (re == 0) continue;
-                const idx = self.findConn(poll_ids_buf[i]) orelse continue;
+            var listener_died = false;
+            for (events_buf[0..n_ready]) |ev| {
+                if (ev.id == listener_id) {
+                    if (ev.readable) {
+                        const before = self.conns.items.len;
+                        self.acceptDrain();
+                        if (self.cfg.tls_enabled) self.hijackNewConns(before);
+                    }
+                    if (ev.error_hungup) listener_died = true;
+                    continue;
+                }
+                if (ev.id == wake_id) {
+                    self.drainWake();
+                    if (!self.running.load(.monotonic)) break;
+                    if (use_pool) self.drainCompletions();
+                    if (!self.running.load(.monotonic)) break;
+                    continue;
+                }
+                const idx = self.findConn(ev.id) orelse continue;
+                var re: i16 = 0;
+                if (ev.readable) re |= nb.POLL.IN;
+                if (ev.writable) re |= nb.POLL.OUT;
+                if (ev.error_hungup) re |= nb.POLL.ERR;
                 if (nb.isErrorHungup(re) and (re & nb.POLL.IN) == 0 and (re & nb.POLL.OUT) == 0) {
                     if (self.conns.items[idx].pending) continue;
                     self.removeAt(idx, .err);
                     continue;
                 }
                 self.serviceConn(idx, re);
+                if (idx < self.conns.items.len) self.syncPoll(idx);
                 if (!self.running.load(.monotonic)) break;
             }
+            if (listener_died) break;
 
             self.sweepTimeouts();
         }
@@ -338,10 +371,13 @@ pub const EventLoop = struct {
     }
 
     fn pollTimeoutMs(self: *EventLoop) i32 {
+        // A broadcast is mid fan-out: keep slicing without sleeping.
+        if (self.pending_bcast != null) return 0;
         if (self.cfg.idle_timeout_ms <= 0 and self.cfg.header_timeout_ms <= 0) return 250;
         const now = nowMs(self.io);
         var min_wait: i64 = 250;
         for (self.conns.items) |*c| {
+            if (c.ws) continue; // long-lived by nature, not an idle HTTP conn
             if (self.cfg.idle_timeout_ms > 0) {
                 const idle_left = (c.last_active_ms + self.cfg.idle_timeout_ms) - now;
                 if (idle_left < min_wait) min_wait = idle_left;
@@ -392,6 +428,15 @@ pub const EventLoop = struct {
                 closeFd(drop.fd);
                 continue;
             };
+            if (self.poller) |p| {
+                p.add(fd, id, .{}) catch {
+                    var drop = self.conns.pop().?;
+                    drop.deinit(self.alloc);
+                    closeFd(drop.fd);
+                    _ = self.conn_index.remove(id);
+                    continue;
+                };
+            }
         }
     }
 
@@ -421,6 +466,10 @@ pub const EventLoop = struct {
             };
             const n = r orelse break; // would block — drained
             if (n == 0) { // EOF
+                if (c.ws) {
+                    self.wsClose(idx, false);
+                    return null;
+                }
                 self.removeAt(idx, .err);
                 return null;
             }
@@ -430,12 +479,25 @@ pub const EventLoop = struct {
                 self.removeAt(idx, .err);
                 return null;
             };
+            if (c.ws) {
+                // Parse frames as they arrive so read_buf never balloons.
+                self.wsProcess(idx);
+                if (idx >= self.conns.items.len) return null;
+                c = &self.conns.items[idx];
+                if (c.closed) return;
+                if (c.read_buf.items.len > self.cfg.max_ws_message_bytes) {
+                    self.wsClose(idx, true);
+                    return null;
+                }
+                continue;
+            }
             if (c.read_buf.items.len > self.cfg.max_request_bytes) {
                 self.sendErrorAndClose(idx, 413, "Content Too Large");
                 self.stats.err_413 += 1;
                 return null;
             }
         }
+        if (c.ws) return;
         self.dispatchBuffered(idx) orelse return null;
     }
 
@@ -444,6 +506,7 @@ pub const EventLoop = struct {
         while (dispatched < 4) {
             if (idx >= self.conns.items.len) return null;
             var c = &self.conns.items[idx];
+            if (c.ws) return;
             if (c.pending) return;
             if (self.cfg.h2c_enabled and !c.h1_confirmed) {
                 switch (connection_reader.sniff(c.read_buf.items)) {
@@ -750,6 +813,38 @@ pub const EventLoop = struct {
             .hijack_static => |h| return self.hijackToStaticPool(idx, len, h),
             .hijack_sse => |h| return self.hijackToThread(idx, len, h, true),
             .hijack_ws => |h| return self.hijackToThread(idx, len, h, false),
+            .ws_events => |we| {
+                const cc = &self.conns.items[idx];
+                cc.write_buf.clearRetainingCapacity();
+                cc.write_buf.appendSlice(self.alloc, we.handshake_response) catch {
+                    self.removeAt(idx, .err);
+                    return null;
+                };
+                cc.write_off = 0;
+                const cid = we.register_fn(we.register_ctx, cc.fd, &self.ws_queue) catch {
+                    self.removeAt(idx, .err);
+                    return null;
+                };
+                cc.ws = true;
+                cc.ws_events = we.events;
+                cc.ws_user = we.user;
+                cc.ws_client_id = cid;
+                cc.ws_unregister_ctx = we.unregister_ctx;
+                cc.ws_unregister_fn = we.unregister_fn;
+                cc.keep_alive_next = true;
+                cc.state = .writing;
+                // From here the request bytes are protocol overhead; whatever
+                // follows them in read_buf is already frame data.
+                self.consumeReadBytes(idx, len);
+                self.flushWrites(idx) orelse return null;
+                if (idx >= self.conns.items.len) return null;
+                if (self.conns.items[idx].ws_events) |ev| {
+                    if (ev.on_open) |f| f(self.makeWsConn(idx));
+                }
+                if (idx >= self.conns.items.len) return null;
+                self.wsProcess(idx);
+                return null;
+            },
         }
     }
 
@@ -847,6 +942,11 @@ pub const EventLoop = struct {
                     return;
                 }
                 pushCompletion(loop, .{ .conn_id = conn_id, .hijacked = true });
+            },
+            .ws_events => {
+                // Handing a live fd from an offload worker back to the loop is
+                // not wired up: use direct dispatch for event-driven WS.
+                pushErrorCompletion(loop, job.conn_id, 501, "Not Implemented");
             },
         }
     }
@@ -963,7 +1063,11 @@ pub const EventLoop = struct {
                 self.removeAt(idx, .err);
                 return null;
             };
-            if (w == 0) return; // buffer full — wait for POLLOUT
+            if (w == 0) {
+                // Buffer full: wait for POLLOUT.
+                self.syncPoll(idx);
+                return;
+            }
             c.write_off += w;
             c.last_active_ms = nowMs(self.io);
         }
@@ -977,6 +1081,216 @@ pub const EventLoop = struct {
         }
         c.state = .reading;
         c.req_start_ms = if (c.read_buf.items.len > 0) nowMs(self.io) else 0;
+        self.syncPoll(idx);
+    }
+
+    /// Keep the poller registration in step with the connection state: OUT is
+    /// only registered while a write is pending (level-triggered OUT on an
+    /// idle socket would spin the loop).
+    fn syncPoll(self: *EventLoop, idx: usize) void {
+        const p = self.poller orelse return;
+        if (idx >= self.conns.items.len) return;
+        const c = &self.conns.items[idx];
+        const want: u8 = if (c.state == .writing) 3 else 1;
+        if (want == c.poll_mask) return;
+        c.poll_mask = want;
+        p.mod(c.fd, c.id, .{ .in = true, .out = (want & 2) != 0 }) catch {};
+    }
+
+    // ---------------------------------------------------------------- WebSocket (event loop) ----------------------------------------------------------------
+
+    fn makeWsConn(self: *EventLoop, idx: usize) ws_events.Conn {
+        const c = &self.conns.items[idx];
+        return .{
+            .user = c.ws_user,
+            .fd = c.fd,
+            .conn_id = c.id,
+            .allocator = self.alloc,
+            .send_ctx = @ptrCast(self),
+            .send_fn = wsConnSend,
+        };
+    }
+
+    fn wsConnSend(ctx: *anyopaque, conn_id: u64, opcode: ws_frames.Opcode, payload: []const u8) anyerror!void {
+        const self: *EventLoop = @ptrCast(@alignCast(ctx));
+        const idx = self.findConn(conn_id) orelse return error.ClientGone;
+        return self.wsSend(idx, opcode, payload);
+    }
+
+    /// Encode one frame and hand it to the connection's outbox.
+    fn wsSend(self: *EventLoop, idx: usize, opcode: ws_frames.Opcode, payload: []const u8) anyerror!void {
+        if (idx >= self.conns.items.len) return error.ClientGone;
+        const conn_id = self.conns.items[idx].id;
+        var stack: [1024]u8 = undefined;
+        if (ws_frames.encodeFrameBuf(&stack, .{ .opcode = opcode, .payload = payload })) |frame| {
+            try self.wsEnqueueFrame(idx, frame);
+        } else {
+            const frame = ws_frames.encodeFrame(self.alloc, .{ .opcode = opcode, .payload = payload }) catch return error.OutOfMemory;
+            defer self.alloc.free(frame);
+            try self.wsEnqueueFrame(idx, frame);
+        }
+        if (idx >= self.conns.items.len or self.conns.items[idx].id != conn_id) return error.ClientGone;
+        if (self.conns.items[idx].closed) return error.ClientGone;
+    }
+
+    /// Queue one already-encoded frame. With an empty outbox it writes straight
+    /// to the socket first (no copy for the common fully-writable case); a
+    /// partial write keeps the remainder queued for POLLOUT.
+    fn wsEnqueueFrame(self: *EventLoop, idx: usize, frame: []const u8) anyerror!void {
+        if (idx >= self.conns.items.len) return error.ClientGone;
+        const c = &self.conns.items[idx];
+        if (!c.ws or c.closed) return error.ClientGone;
+
+        if (c.state != .writing and c.write_off == c.write_buf.items.len) {
+            const w = nb.sendNonBlocking(c.fd, frame) catch {
+                self.wsClose(idx, false);
+                return error.WriteFailed;
+            };
+            if (w == frame.len) return;
+            const rest = if (w > 0) frame[w..] else frame;
+            c.write_buf.appendSlice(self.alloc, rest) catch return error.OutOfMemory;
+            c.write_off = 0;
+            c.state = .writing;
+            c.keep_alive_next = true;
+            _ = self.flushWrites(idx);
+            return;
+        }
+
+        c.write_buf.appendSlice(self.alloc, frame) catch return error.OutOfMemory;
+        if (c.write_buf.items.len - c.write_off > self.cfg.max_ws_outbox_bytes) {
+            self.wsClose(idx, true);
+            return error.OutboxFull;
+        }
+        if (c.state != .writing) {
+            c.state = .writing;
+            c.keep_alive_next = true;
+        }
+        _ = self.flushWrites(idx); // may remove the conn on a write error
+    }
+
+    /// Parse complete frames already buffered on this connection and dispatch
+    /// them. Control frames (ping/close) are answered here; data frames go to
+    /// the route's on_message.
+    fn wsProcess(self: *EventLoop, idx: usize) void {
+        var consumed: usize = 0;
+        while (true) {
+            if (idx >= self.conns.items.len) return;
+            const c = &self.conns.items[idx];
+            if (!c.ws or c.closed) return;
+            const conn_id = c.id;
+            const view = ws_frames.parseFrameView(c.read_buf.items[consumed..]) catch {
+                self.consumeReadBytes(idx, consumed);
+                self.wsClose(idx, true);
+                return;
+            } orelse break;
+            switch (view.opcode) {
+                .text, .binary, .continuation => {
+                    if (c.ws_events) |ev| ev.on_message(self.makeWsConn(idx), view.opcode, view.payload);
+                },
+                .ping => self.wsSend(idx, .pong, view.payload) catch {},
+                .pong => {},
+                .close => {
+                    self.consumeReadBytes(idx, consumed);
+                    self.wsClose(idx, true);
+                    return;
+                },
+            }
+            consumed += view.wire_len;
+            // The callback may have closed or removed the connection; the
+            // payload view points into read_buf and is dead either way.
+            if (idx >= self.conns.items.len or self.conns.items[idx].id != conn_id) return;
+        }
+        if (consumed > 0) self.consumeReadBytes(idx, consumed);
+        if (idx >= self.conns.items.len) return;
+        const c = &self.conns.items[idx];
+        // Only reclaim after an oversized message: shrinking on every empty
+        // buffer would free/reallocate the 8 KiB read slab once per frame
+        // (mmap/munmap churn measured at ~100 us of kernel time per echo).
+        if (!c.closed and c.read_buf.items.len == 0 and c.read_buf.capacity > 64 * 1024) {
+            c.read_buf.shrinkAndFree(self.alloc, 8 * 1024);
+        }
+    }
+
+    /// Best-effort close frame, then the normal removal path (which runs the
+    /// route's on_close and unregisters the manager client).
+    fn wsClose(self: *EventLoop, idx: usize, send_close_frame: bool) void {
+        if (idx >= self.conns.items.len) return;
+        const c = &self.conns.items[idx];
+        if (!c.ws or c.closed) return;
+        if (send_close_frame) {
+            var buf: [16]u8 = undefined;
+            if (ws_frames.encodeFrameBuf(&buf, .{ .opcode = .close, .payload = "\x03\xe8" })) |frame| {
+                _ = nb.sendNonBlocking(c.fd, frame) catch 0;
+            }
+        }
+        self.removeAt(idx, .idle);
+    }
+
+    /// Drain the wake pipe and take everything other threads queued for this
+    /// loop's WebSocket connections. Broadcasts are parked in `pending_bcast`
+    /// and fanned out in slices by `pumpBcast`, so a 4 000-client tick cannot
+    /// stall the reads that share this loop.
+    fn drainWake(self: *EventLoop) void {
+        var buf: [128]u8 = undefined;
+        while (true) {
+            const r = nb.recvNonBlocking(self.wake_read, &buf) catch break;
+            if (r == null) break;
+        }
+        var items: [64]ws_queue.Item = undefined;
+        while (true) {
+            const n = self.ws_queue.pop(&items);
+            if (n == 0) break;
+            for (items[0..n]) |item| {
+                if (item.target_fd < 0 and self.pending_bcast == null) {
+                    // Take ownership; freed by pumpBcast when the slice loop ends.
+                    self.pending_bcast = item.data;
+                    self.pending_bcast_pos = 0;
+                    self.pending_bcast_end = self.conns.items.len;
+                    continue;
+                }
+                defer self.alloc.free(item.data);
+                self.deliverWsFrame(item.data, item.target_fd);
+            }
+        }
+        self.pumpBcast();
+    }
+
+    /// Fan the pending broadcast out to at most `ws_bcast_slice` connections.
+    fn pumpBcast(self: *EventLoop) void {
+        const frame = self.pending_bcast orelse return;
+        const end = @min(self.pending_bcast_end, self.conns.items.len);
+        const slice = if (self.cfg.ws_bcast_slice == 0) end else self.cfg.ws_bcast_slice;
+        var delivered: usize = 0;
+        while (self.pending_bcast_pos < end and delivered < slice) : (delivered += 1) {
+            const i = self.pending_bcast_pos;
+            self.pending_bcast_pos += 1;
+            self.deliverWsFrameAt(i, frame, -1);
+        }
+        if (self.pending_bcast_pos >= end) {
+            self.alloc.free(frame);
+            self.pending_bcast = null;
+            self.pending_bcast_pos = 0;
+            self.pending_bcast_end = 0;
+        }
+    }
+
+    /// Deliver one encoded frame to every matching connection. Iterates in
+    /// reverse because a failed write removes the connection with swapRemove
+    /// (which only ever moves an already-visited entry).
+    fn deliverWsFrame(self: *EventLoop, frame: []const u8, target_fd: i32) void {
+        var i = self.conns.items.len;
+        while (i > 0) {
+            i -= 1;
+            self.deliverWsFrameAt(i, frame, target_fd);
+        }
+    }
+
+    fn deliverWsFrameAt(self: *EventLoop, i: usize, frame: []const u8, target_fd: i32) void {
+        if (i >= self.conns.items.len) return;
+        const c = &self.conns.items[i];
+        if (!c.ws or c.closed) return;
+        if (target_fd >= 0 and c.fd != target_fd) return;
+        self.wsEnqueueFrame(i, frame) catch {};
     }
 
     fn sendErrorAndClose(self: *EventLoop, idx: usize, code: u16, text: []const u8) void {
@@ -1019,6 +1333,7 @@ pub const EventLoop = struct {
         while (i > 0) {
             i -= 1;
             const c = &self.conns.items[i];
+            if (c.ws) continue; // long-lived by nature
             if (self.cfg.idle_timeout_ms > 0 and
                 now - c.last_active_ms > self.cfg.idle_timeout_ms)
             {

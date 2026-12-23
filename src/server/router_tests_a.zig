@@ -294,6 +294,9 @@ const router_tests = struct {
             .websocket => {
                 try std.testing.expect(false); // Should not be WebSocket
             },
+            .websocket_events => {
+                try std.testing.expect(false); // Should not be WebSocket events
+            },
         }
     }
 
@@ -546,6 +549,9 @@ const router_tests = struct {
             .websocket => {
                 try std.testing.expect(false); // Should not be WebSocket
             },
+            .websocket_events => {
+                try std.testing.expect(false); // Should not be WebSocket events
+            },
         }
     }
 
@@ -664,6 +670,9 @@ const router_tests = struct {
                 try std.testing.expect(false);
             },
             .websocket => {
+                try std.testing.expect(false);
+            },
+            .websocket_events => {
                 try std.testing.expect(false);
             },
         }

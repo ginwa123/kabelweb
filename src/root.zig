@@ -22,6 +22,9 @@ pub const RateLimits = server.rate_limit.Limits;
 pub const ContextStore = server.ContextStore;
 pub const SseManager = server.SseManager;
 pub const WsManager = server.WsManager;
+pub const ws_events = server.ws_events;
+pub const WsConn = server.ws_events.Conn;
+pub const WsEvents = server.ws_events.Events;
 pub const CronjobManager = server.CronjobManager;
 pub const Template = server.Template;
 
@@ -60,6 +63,7 @@ test {
     _ = @import("server/template.zig");
     _ = @import("server/connection_reader.zig");
     _ = @import("server/event_loop.zig");
+    _ = @import("server/poller.zig");
     _ = @import("server/worker_pool.zig");
     // Group + middleware worked example (also living documentation).
     _ = @import("server/example_group.zig");
@@ -72,6 +76,8 @@ test {
     _ = @import("server/websocket_frames.zig");
     _ = @import("server/websocket_handshake.zig");
     _ = @import("server/websocket_manager.zig");
+    _ = @import("server/websocket_events.zig");
+    _ = @import("server/ws_queue.zig");
     // --- server: HTTP/2 (h2c) ---
     _ = @import("server/http2/constants.zig");
     _ = @import("server/http2/frame.zig");
