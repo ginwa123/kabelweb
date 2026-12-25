@@ -831,12 +831,12 @@ pub const SseManager = struct {
     }
 };
 
-/// Set O_NONBLOCK on `fd` so reads on an empty pipe return EAGAIN instead of blocking forever. Best-effort: failures are swallowed (worst case the caller keeps the old blocking behaviour). Per-platform strategy: - **Linux**: raw `std.os.linux.fcntl` syscall. Zig 0.16's `std.posix` has no fcntl wrapper, and this file already links libc, but the syscall path avoids any libc-version variance. - **macOS / BSD**: libc `fcntl` via `std.c.fcntl` (variadic extern). Darwin's F_GETFL/F_SETFL/O_NONBLOCK values match Linux's (3/4/0o4000), so the same constants apply. - **Windows**: no-op — the SSE manager never creates a pipe on Windows (`init` skips `pipe()`; the event loop is a sleep + heartbeat cycle), so there is nothing to make non-blocking.
+/// Set O_NONBLOCK on `fd` so reads on an empty pipe return EAGAIN instead of blocking forever. Best-effort: failures are swallowed (worst case the caller keeps the old blocking behaviour). Per-platform strategy: - **Linux**: raw `std.os.linux.fcntl` syscall. Zig 0.16's `std.posix` has no fcntl wrapper, and this file already links libc, but the syscall path avoids any libc-version variance. - **macOS / BSD**: libc `fcntl` via `std.c.fcntl` (variadic extern). F_GETFL and F_SETFL are 3 and 4 like Linux, but O_NONBLOCK is 0x0004 (not 0o4000), so the flag is chosen per platform. - **Windows**: no-op — the SSE manager never creates a pipe on Windows (`init` skips `pipe()`; the event loop is a sleep + heartbeat cycle), so there is nothing to make non-blocking.
 fn setFdNonBlocking(fd: i32) void {
     if (is_windows) return;
     const F_GETFL: i32 = 3;
     const F_SETFL: i32 = 4;
-    const O_NONBLOCK: i32 = 0o4000;
+    const O_NONBLOCK: i32 = if (is_linux) 0o4000 else 0x0004;
 
     if (is_linux) {
         const getfl_rc = std.os.linux.fcntl(fd, F_GETFL, 0);
@@ -865,4 +865,19 @@ comptime {
     _ = @import("sse_manager_keepalive_tests.zig");
     _ = @import("sse_manager_lifecycle_tests.zig");
     _ = @import("sse_manager_session_tests.zig");
+}
+
+test "a non-blocking fd read returns at once when the pipe is empty" {
+    if (is_windows) return error.SkipZigTest;
+    var fds: [2]i32 = .{ -1, -1 };
+    const rc = socket.pipe(&fds);
+    try std.testing.expect(rc >= 0);
+    defer {
+        _ = socket.close(fds[0]);
+        _ = socket.close(fds[1]);
+    }
+    setFdNonBlocking(fds[0]);
+    var buf: [8]u8 = undefined;
+    const n = socket.read(fds[0], &buf, buf.len);
+    try std.testing.expect(n < 0);
 }
