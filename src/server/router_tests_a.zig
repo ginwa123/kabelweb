@@ -705,6 +705,64 @@ const router_tests = struct {
         try std.testing.expect(result != null);
         try std.testing.expectEqual(@as(u16, 200), result.?.handler.res.status_code);
     }
+
+    test "a route registered with docs carries them on the stored route" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+        var g = r.group("/api");
+
+        try g.postWithOpts("/issues", noopHandler, .{ .docs = .{
+            .tag = "issues",
+            .request_schema = "issue_create",
+            .response_schema = "issue",
+            .security = .session_or_bearer,
+            .success_status = 201,
+        } });
+
+        const route = r.routes.items[0];
+        try std.testing.expectEqualStrings("/api/issues", route.path);
+        const docs = route.docs orelse return error.DocsMissing;
+        try std.testing.expectEqualStrings("issues", docs.tag.?);
+        try std.testing.expectEqualStrings("issue_create", docs.request_schema.?);
+        try std.testing.expectEqualStrings("issue", docs.response_schema.?);
+        try std.testing.expectEqual(@as(?router.RouteSecurity, .session_or_bearer), docs.security);
+        try std.testing.expectEqual(@as(?u16, 201), docs.success_status);
+        try std.testing.expect(docs.summary == null);
+    }
+
+    test "a route registered without docs carries none" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+
+        try r.get("/plain", noopHandler);
+        try std.testing.expect(r.routes.items[0].docs == null);
+    }
+
+    test "a route inherits the group documentation and its own field wins" {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+
+        var r = router.Router.init(arena.allocator());
+        defer r.deinit();
+        var g = r.group("/api");
+        g.describe(.{ .security = .session_or_bearer });
+        try g.get("/issues", noopHandler);
+        try g.postWithOpts("/issues", noopHandler, .{ .docs = .{ .request_schema = "issue_create", .security = .bearer } });
+
+        const inherited = r.routes.items[0].docs orelse return error.DocsMissing;
+        try std.testing.expectEqual(@as(?router.RouteSecurity, .session_or_bearer), inherited.security);
+        try std.testing.expect(inherited.request_schema == null);
+
+        const own = r.routes.items[1].docs orelse return error.DocsMissing;
+        try std.testing.expectEqual(@as(?router.RouteSecurity, .bearer), own.security);
+        try std.testing.expectEqualStrings("issue_create", own.request_schema.?);
+    }
 };
 
 comptime {
