@@ -502,6 +502,54 @@ const event_loop_server_tests = struct {
         try std.testing.expect(server.el_stats.hijacked >= 1);
     }
 
+    test "an event stream echoes the origin CORS configured when a client sends one" {
+        const alloc = std.testing.allocator;
+        const addr = try http_server.Address.init("127.0.0.1", 0);
+        const port = try serverPort(addr.sock_fd);
+
+        var server = try http_server.GinwaServer.init(alloc, std.testing.io, addr);
+        defer server.destroy(alloc);
+        const origins = [_][]const u8{"fokus.example"};
+        server.cors.enabled = true;
+        server.cors.allowed_origins = &origins;
+        server.cors.allow_credentials = true;
+
+        try server.router.sse("/events", sseTestHandler);
+        sse_test_server = server;
+        defer sse_test_server = null;
+
+        var st = ServerThread{
+            .server = server,
+            .cfg = .{
+                .max_conns = 32,
+                .idle_timeout_ms = 10_000,
+                .header_timeout_ms = 2_000,
+            },
+        };
+        const t = try std.Thread.spawn(.{}, ServerThread.run, .{&st});
+        std.Io.sleep(std.testing.io, .{ .nanoseconds = 100 * std.time.ns_per_ms }, .real) catch {};
+        if (st.err) |err| return err;
+
+        var buf: [8192]u8 = undefined;
+        const allowed_fd = try tcpConnect(port);
+        try writeAll(allowed_fd, "GET /events HTTP/1.1\r\nHost: x\r\nOrigin: https://fokus.example\r\nAccept: text/event-stream\r\n\r\n");
+        const allowed_head = try readHttpResponse(allowed_fd, &buf);
+        test_tcp.close(allowed_fd);
+        try std.testing.expect(std.mem.indexOf(u8, allowed_head, "Access-Control-Allow-Origin: https://fokus.example") != null);
+        try std.testing.expect(std.mem.indexOf(u8, allowed_head, "Access-Control-Allow-Credentials: true") != null);
+        try std.testing.expect(std.mem.indexOf(u8, allowed_head, "Vary: Origin") != null);
+
+        const foreign_fd = try tcpConnect(port);
+        try writeAll(foreign_fd, "GET /events HTTP/1.1\r\nHost: x\r\nOrigin: https://evil.example\r\nAccept: text/event-stream\r\n\r\n");
+        const foreign_head = try readHttpResponse(foreign_fd, &buf);
+        test_tcp.close(foreign_fd);
+        try std.testing.expect(std.mem.indexOf(u8, foreign_head, "Access-Control-Allow-Origin") == null);
+
+        server.shutdown();
+        t.join();
+        if (st.err) |err| return err;
+    }
+
     fn wsTestHandler(
         ctx: http_server.HttpContext,
         req: http_server.HttpRequest,
