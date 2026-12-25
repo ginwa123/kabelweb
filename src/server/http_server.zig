@@ -705,6 +705,20 @@ fn serveNotFound(server: *GinwaServer, alloc: std.mem.Allocator, stream: Stream,
     stream.writeAll(bytes) catch {};
 }
 
+fn sseCorsHeaders(buffer: []u8, server: *GinwaServer, req: *const HttpRequest) []const u8 {
+    if (!server.cors.enabled) return "Access-Control-Allow-Origin: *\r\n";
+    const origin = security.getRequestOrigin(req) orelse return "";
+    const host = security.extractHost(origin);
+    for (server.cors.allowed_origins) |candidate| {
+        if (!std.ascii.eqlIgnoreCase(host, candidate)) continue;
+        return std.fmt.bufPrint(buffer, "Access-Control-Allow-Origin: {s}\r\nVary: Origin\r\n{s}", .{
+            origin,
+            if (server.cors.allow_credentials) "Access-Control-Allow-Credentials: true\r\n" else "",
+        }) catch "";
+    }
+    return "";
+}
+
 fn runSseServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: SocketFd, req_bytes: []const u8) void {
     const server: *GinwaServer = @ptrCast(@alignCast(ctx_ptr));
     // SSE writes stay NON-blocking: one slow peer must never park a whole
@@ -745,15 +759,25 @@ fn runSseServe(ctx_ptr: *anyopaque, alloc: std.mem.Allocator, io: std.Io, fd: So
         },
     };
     const stream: Stream = .{ .plain = fd };
-    const headers = "HTTP/1.1 200 OK\r\n" ++
+    const base_headers = "HTTP/1.1 200 OK\r\n" ++
         "Content-Type: text/event-stream\r\n" ++
         "Cache-Control: no-cache\r\n" ++
         "Connection: close\r\n" ++
         "Transfer-Encoding: chunked\r\n" ++
-        "X-Accel-Buffering: no\r\n" ++
-        "Access-Control-Allow-Origin: *\r\n" ++
-        "\r\n";
-    stream.writeAll(headers) catch {
+        "X-Accel-Buffering: no\r\n";
+    var cors_buffer: [512]u8 = undefined;
+    const cors_headers = sseCorsHeaders(&cors_buffer, server, &req);
+    stream.writeAll(base_headers) catch {
+        closeFd(fd);
+        return;
+    };
+    if (cors_headers.len > 0) {
+        stream.writeAll(cors_headers) catch {
+            closeFd(fd);
+            return;
+        };
+    }
+    stream.writeAll("\r\n") catch {
         closeFd(fd);
         return;
     };
